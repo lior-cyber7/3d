@@ -23,7 +23,6 @@ combined_camera_studio/
 │   └── xray_meshes.npz            # Packed BodyParts3D 3D anatomical meshes & landmarks metadata
 ├── tests/
 │   └── test_studio.py             # Automated unit & integration tests
-├── backup_originals/              # Unmodified copies of all 4 integrated source repos
 ├── requirements.txt
 ├── LICENSE
 └── THIRD_PARTY_NOTICES.md

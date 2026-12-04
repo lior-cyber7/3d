@@ -182,7 +182,7 @@ export default function App() {
                 className="inline-flex items-center gap-2.5 rounded-lg bg-blue-700 px-5 py-3 text-sm font-semibold text-white hover:bg-blue-800 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 transition-colors whitespace-nowrap shrink-0"
               >
                 <Download className="h-4 w-4" aria-hidden="true" />
-                <span>Download combined_camera_studio.zip (11.7 MB)</span>
+                <span>Download combined_camera_studio.zip (9.5 MB)</span>
               </a>
               <a
                 href="#setup"
@@ -227,8 +227,8 @@ export default function App() {
                 <dd className="font-mono text-slate-900">opencv-python, mediapipe, numpy</dd>
               </div>
               <div className="flex justify-between py-2.5">
-                <dt className="text-slate-500">Originals &amp; Notices</dt>
-                <dd className="font-mono text-slate-900">backup_originals/, THIRD_PARTY_NOTICES.md</dd>
+                <dt className="text-slate-500">Licenses &amp; Notices</dt>
+                <dd className="font-mono text-slate-900">LICENSE, THIRD_PARTY_NOTICES.md</dd>
               </div>
             </dl>
           </div>
@@ -354,8 +354,7 @@ export default function App() {
             <h2 className="text-2xl font-bold tracking-tight text-slate-900">Line Counts, Performance &amp; Verification</h2>
             <p className="mt-1 text-sm text-slate-600">
               Measured across production <code className="text-slate-900">.py</code> files excluding{' '}
-              <code className="text-slate-900">backup_originals/</code>, <code className="text-slate-900">tests/</code>,
-              assets, and caches. Custom gestures (<strong className="text-slate-800">Open Palm</strong> Pause/Resume,{' '}
+              <code className="text-slate-900">tests/</code>, assets, and caches. Custom gestures (<strong className="text-slate-800">Open Palm</strong> Pause/Resume,{' '}
               <strong className="text-slate-800">Thumbs-Up</strong> Confirmation,{' '}
               <strong className="text-slate-800">Peace Sign</strong> Menu,{' '}
               <strong className="text-slate-800">Pinch</strong> Select),{' '}

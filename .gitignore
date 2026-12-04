@@ -10,6 +10,7 @@ __pycache__/
 *.py[cod]
 .venv/
 .pytest_cache/
+.aistudio/
 .playwright-cli/
 combined_camera_studio/calibration.json
 combined_camera_studio/screenshots/*.png

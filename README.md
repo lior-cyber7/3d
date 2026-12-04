@@ -38,11 +38,11 @@ A unified **Windows Desktop Python Application** that integrates four interactiv
 │   │   └── xray_meshes.npz                # Packed BodyParts3D 3D anatomical meshes & metadata
 │   ├── tests/
 │   │   └── test_studio.py                 # Automated unit & integration tests (12/12 passing)
-│   ├── backup_originals/                  # Preserved copies of integrated source repos
 │   ├── requirements.txt                   # opencv-python, mediapipe, numpy
 │   ├── LICENSE
 │   └── THIRD_PARTY_NOTICES.md
-├── combined_camera_studio.zip             # Ready-to-extract Windows package
+├── public/
+│   └── combined_camera_studio.zip         # Distributable Windows desktop package (9.5 MB)
 └── src/                                   # Web portal for download & documentation
 ```
 

@@ -1,6 +1,6 @@
 # Third-Party Notices and Attribution
 
-Combined Camera Studio integrates **3D Globe**, **Gesture-Canvas**, **selfie-puzzle-game**, and **X-Ray Mirror**, using `Hand-AR` and `Hand-Tracking-AR-UI` as references (with an archived copy of `3D-Liquid-Cube-Simulation` kept in `backup_originals/`):
+Combined Camera Studio integrates **3D Globe**, **Gesture-Canvas**, **selfie-puzzle-game**, and **X-Ray Mirror**, using `Hand-AR` and `Hand-Tracking-AR-UI` as references (originally bootstrapped from `3D-Liquid-Cube-Simulation` before Mode 1 was replaced by **3D Globe**):
 
 ---
 
@@ -11,7 +11,7 @@ Combined Camera Studio integrates **3D Globe**, **Gesture-Canvas**, **selfie-puz
 
 ---
 
-## 1b. 3D-Liquid-Cube-Simulation (Replaced in Active App; Retained in `backup_originals/`)
+## 1b. 3D-Liquid-Cube-Simulation (Replaced in Active App)
 - Source: https://github.com/Subham503/3D-Liquid-Cube-Simulation
 - Author: Subham (Subham503)
 - License: MIT License
