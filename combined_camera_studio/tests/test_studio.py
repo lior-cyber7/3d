@@ -12,9 +12,9 @@ STUDIO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if STUDIO_ROOT not in sys.path:
     sys.path.insert(0, STUDIO_ROOT)
 
-from main import MODE_CALIBRATE, MODE_CUBE, MODE_DRAW, MODE_MENU, MODE_PUZZLE, MODE_SETTINGS, StudioApp
+from main import MODE_CALIBRATE, MODE_DRAW, MODE_GLOBE, MODE_MENU, MODE_PUZZLE, MODE_SETTINGS, StudioApp
 import modes.air_drawing as air_mod
-from modes.liquid_cube import BOUND, LiquidSimulation
+from modes.globe import Controls, Earth, compose, two_fingers_up
 from modes.selfie_puzzle import BOARD_X, BOARD_Y, PIECE_PX, Puzzle, TILE_GAP
 from ui_helpers import FingertipFX, draw_ar_hand_hud
 from vision import (
@@ -167,12 +167,55 @@ class TestStudioCore(unittest.TestCase):
             cam.release()
             self.assertFalse(cam.is_live)
 
-    def test_liquid_simulation_stability(self):
-        sim = LiquidSimulation()
-        for step in range(50):
-            sim.update(step * 7.0, step * 11.0, step * 2.0)
-        self.assertTrue(np.isfinite(sim.pos).all())
-        self.assertTrue((np.abs(sim.pos) <= BOUND + 1e-3).all())
+    def test_globe_controls_and_earth_rendering(self):
+        def mk_hand(x, y=0.5, pinch=True):
+            p = np.zeros((21, 3), dtype=np.float32)
+            p[:, :2] = [x, y]
+            p[0, 1], p[9, 1] = y + 0.12, y - 0.04
+            p[4, :2], p[8, :2] = [x - 0.01, y], [x + (0.01 if pinch else 0.15), y]
+            return p
+
+        def mk_two_fingers(x=0.7):
+            p = mk_hand(x, pinch=False)
+            p[4, :2] = [x - 0.1, 0.5]
+            p[6, :2], p[8, :2] = [x, 0.40], [x, 0.25]
+            p[10, :2], p[12, :2] = [x + 0.03, 0.40], [x + 0.03, 0.23]
+            return p
+
+        def pair(dist):
+            return {"Left": mk_hand(0.5 - dist / 2), "Right": mk_hand(0.5 + dist / 2)}
+
+        c = Controls()
+        c.update(pair(0.40), 1.0, now=0.0)
+        self.assertFalse(c.visible)
+        c.update(pair(0.06), 1.0, now=0.1)
+        self.assertFalse(c.visible)
+        c.update(pair(0.40), 1.0, now=0.2)
+        self.assertTrue(c.visible)
+
+        sz = c.diameter
+        c.update(pair(0.70), 1.0, now=0.3)
+        self.assertGreater(c.diameter, sz)
+        c.update(pair(0.20), 1.0, now=0.4)
+        self.assertLess(c.diameter, sz)
+
+        self.assertTrue(two_fingers_up(mk_two_fingers(), 1.0))
+        start = c.last_time + 0.1
+        for i in range(13):
+            c.update({"Left": mk_hand(0.3), "Right": mk_two_fingers(0.8 - 0.3 * i / 12)}, 1.0, now=start + i / 30.0)
+        self.assertLess(c.yaw, 0.0)
+        self.assertLess(c.spin_speed, 0.0)
+        yaw_before, spd_before = c.yaw, abs(c.spin_speed)
+        c.update({}, 1.0, now=c.last_time + 0.1)
+        self.assertLess(c.yaw, yaw_before)
+        self.assertLess(abs(c.spin_speed), spd_before)
+
+        earth = Earth()
+        bg = np.full((360, 640, 3), 80, dtype=np.uint8)
+        hidden = Controls()
+        np.testing.assert_array_equal(compose(earth, hidden, bg), bg)
+        rendered = compose(earth, c, bg)
+        self.assertFalse(np.array_equal(rendered, bg))
 
     def test_puzzle_logic(self):
         puz = Puzzle()
@@ -215,16 +258,31 @@ class TestStudioCore(unittest.TestCase):
                 app.step(key=ord("a"))
                 self.assertTrue(app.ar_hud_enabled)
 
-                # 1. Liquid Cube
+                # 1. 3D Globe (switches tracker dynamically to 2 hands and back to 1)
                 app.mouse.pos, app.mouse.just_released = (200, 350), True
                 app.step()
-                self.assertEqual(app.screen, MODE_CUBE)
+                self.assertEqual(app.screen, MODE_GLOBE)
+                self.assertEqual(app.tracker.num_hands, 2)
+                globe_mode = app.modes[MODE_GLOBE]
+                self.assertTrue(globe_mode.control.visible)
+                yaw0 = globe_mode.control.yaw
+                app.mouse.pos, app.mouse.down, app.mouse.just_pressed = (640, 360), True, True
+                app.step()
+                app.mouse.pos = (700, 360)
+                app.step()
+                app.mouse.down, app.mouse.just_released = False, True
+                app.step()
+                self.assertGreater(globe_mode.control.yaw, yaw0)
                 app.step(key=ord(" "))
-                self.assertTrue(app.modes[MODE_CUBE].frozen)
+                self.assertTrue(globe_mode.frozen)
+                app.step(key=ord("c"))
+                self.assertFalse(globe_mode.control.visible)
                 app.step(key=ord("r"))
-                self.assertFalse(app.modes[MODE_CUBE].frozen)
+                self.assertTrue(globe_mode.control.visible)
+                self.assertFalse(globe_mode.frozen)
                 app.step(key=ord("m"))
                 self.assertEqual(app.screen, MODE_MENU)
+                self.assertEqual(app.tracker.num_hands, 1)
 
                 # 2. Air Drawing + Open Palm pause + Peace return
                 app.step(key=ord("2"))

@@ -15,18 +15,18 @@ const MODES: ModeSpec[] = [
   {
     id: 'cube',
     index: '01',
-    title: 'Liquid Cube',
-    origin: 'Subham503/3D-Liquid-Cube-Simulation',
+    title: '3D Globe',
+    origin: 'chrisoh-zip/3d-globe',
     summary:
-      'Interactive 3D shaded cube containing 260 Position-Based Dynamics fluid particles rendered as a soft ROI-accelerated Gaussian liquid body with specular highlights.',
+      'Interactive textured 3D Earth rendered live over your camera feed with rim lighting, two-hand pinch move/resize/summon, two-finger swipe momentum spin, and one-hand or mouse drag.',
     gestures: [
-      'Open hand movement: rotate and tilt the cube with velocity-scaled spin and inertia',
-      'Closed fist: freeze rotation and let liquid settle',
-      'Thumb + index pinch distance: resize the cube dynamically',
+      'Two hands pinched: move Earth center and resize diameter dynamically',
+      'Summon [C] then join both pinches together & pull apart to spawn Earth',
+      'One hand pinched + other hand two fingers up (swipe left): spin with friction coasting (or 1-hand pinch-drag)',
     ],
     fallback: [
-      'Mouse drag to rotate cube, mouse wheel or + / - to resize',
-      'Space to freeze/unfreeze, R to reset orientation and fluid',
+      'Mouse drag to rotate yaw/pitch, mouse wheel or + / - to resize',
+      'Space (or Open Palm) freezes spin, C enters Summon view, R resets centered',
       'M or Esc (or Menu button) to return to the Main Menu',
     ],
   },
@@ -77,17 +77,17 @@ python main.py`;
 
 const LINE_COUNTS = [
   { project: 'Originals combined total (before integration)', physical: '3,248', code: '2,450' },
-  { project: 'combined_camera_studio v1 (initial integration)', physical: '1,411', code: '1,203' },
   { project: 'combined_camera_studio v2 (calibration, gestures, FX)', physical: '1,944', code: '1,683' },
-  { project: 'combined_camera_studio v3 (AR HUD, One-Euro, ROI liquid, <1.5k)', physical: '1,704', code: '1,465', strong: true },
+  { project: 'combined_camera_studio v3 (AR HUD, One-Euro, ROI liquid)', physical: '1,704', code: '1,465' },
+  { project: 'combined_camera_studio v4 (3D Globe replacing Cube, <1.5k)', physical: '1,740', code: '1,490', strong: true },
 ];
 
 const BENCHMARKS = [
-  { screen: 'MENU (AR HUD + FX ON)', before: '43.66 FPS / 14.39 ms', after: '41.51 FPS / 16.63 ms', note: 'vs 40.12 FPS OFF (zero HUD lag)' },
-  { screen: 'CALIBRATE', before: '35.73 FPS / 14.10 ms', after: '34.85 FPS / 16.19 ms', note: 'Live ROI box + pinch meter' },
-  { screen: 'LIQUID_CUBE', before: '20.81 FPS / 15.90 ms', after: '29.22 FPS / 16.47 ms', note: '+40.4% FPS (half-res ROI glow)' },
-  { screen: 'AIR_DRAWING', before: '46.17 FPS / 15.32 ms', after: '43.89 FPS / 16.98 ms', note: 'Tracked stroke + glow LUT' },
-  { screen: 'SELFIE_PUZZLE', before: '37.84 FPS / 14.16 ms', after: '46.66 FPS / 17.04 ms', note: '+23.3% FPS (lighter tile loop)' },
+  { screen: 'MENU (AR HUD + FX ON)', before: '43.66 FPS / 14.39 ms', after: '49.62 FPS / 13.44 ms', note: '1-hand 640x480 tracker' },
+  { screen: 'CALIBRATE', before: '35.73 FPS / 14.10 ms', after: '39.85 FPS / 13.55 ms', note: 'Live ROI box + pinch meter' },
+  { screen: '3D_GLOBE (vs v2 Cube)', before: '20.81 FPS / 15.90 ms', after: '36.69 FPS / 13.75 ms', note: '+76.3% FPS; 2-hand MediaPipe mode' },
+  { screen: 'AIR_DRAWING', before: '46.17 FPS / 15.32 ms', after: '55.89 FPS / 13.45 ms', note: 'Tracked stroke + glow LUT' },
+  { screen: 'SELFIE_PUZZLE', before: '37.84 FPS / 14.16 ms', after: '58.29 FPS / 13.58 ms', note: 'Tracked tile board + PIP' },
 ];
 
 export default function App() {
@@ -152,7 +152,7 @@ export default function App() {
               Three hand-gesture camera apps unified into one studio.
             </h1>
             <p className="max-w-2xl text-base leading-relaxed text-slate-600">
-              Combined Camera Studio merges 3D Liquid Cube, Air Drawing, and Selfie Puzzle into a single shared camera
+              Combined Camera Studio merges 3D Globe, Air Drawing, and Selfie Puzzle into a single shared camera
               stream and MediaPipe hand tracker. Select modes from an on-screen menu using index-finger pointing and
               pinch gestures, or switch anytime with keyboard and mouse fallbacks.
             </p>
@@ -163,7 +163,7 @@ export default function App() {
                 className="inline-flex items-center gap-2.5 rounded-lg bg-blue-700 px-5 py-3 text-sm font-semibold text-white hover:bg-blue-800 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 transition-colors whitespace-nowrap shrink-0"
               >
                 <Download className="h-4 w-4" aria-hidden="true" />
-                <span>Download combined_camera_studio.zip (5.7 MB)</span>
+                <span>Download combined_camera_studio.zip (6.6 MB)</span>
               </a>
               <a
                 href="#setup"
@@ -204,7 +204,7 @@ export default function App() {
               </div>
               <div className="flex justify-between py-2.5">
                 <dt className="text-slate-500">Production Code</dt>
-                <dd className="font-mono tabular-nums text-slate-900">1,704 physical / 1,465 code</dd>
+                <dd className="font-mono tabular-nums text-slate-900">1,740 physical / 1,490 code</dd>
               </div>
               <div className="flex justify-between py-2.5">
                 <dt className="text-slate-500">Originals &amp; Backups</dt>
@@ -363,7 +363,7 @@ export default function App() {
                 <tr>
                   <th className="px-5 py-3 font-semibold">Screen (1280×720 Synthetic AVI, CPU)</th>
                   <th className="px-5 py-3 font-semibold text-right">v2 Baseline</th>
-                  <th className="px-5 py-3 font-semibold text-right">v3 Measured</th>
+                  <th className="px-5 py-3 font-semibold text-right">v4 Measured</th>
                   <th className="px-5 py-3 font-semibold">Note</th>
                 </tr>
               </thead>

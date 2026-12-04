@@ -20,7 +20,6 @@ HAND_CONNECTIONS = [
     (0, 1), (1, 2), (2, 3), (3, 4), (0, 5), (5, 6), (6, 7), (7, 8), (5, 9), (9, 10),
     (10, 11), (11, 12), (9, 13), (13, 14), (14, 15), (15, 16), (13, 17), (0, 17), (17, 18), (18, 19), (19, 20),
 ]
-LANDMARK_NAMES = ("WRIST", "TH_CMC", "TH_MCP", "TH_IP", "TH_TIP", "IX_MCP", "IX_PIP", "IX_DIP", "IX_TIP", "MD_MCP", "MD_PIP", "MD_DIP", "MD_TIP", "RG_MCP", "RG_PIP", "RG_DIP", "RG_TIP", "PK_MCP", "PK_PIP", "PK_DIP", "PK_TIP")
 ROOT_DIR = os.path.dirname(os.path.abspath(__file__))
 DEFAULT_MODEL_PATH = os.path.join(ROOT_DIR, "assets", "hand_landmarker.task")
 CALIBRATION_PATH = os.path.join(ROOT_DIR, "calibration.json")
@@ -302,13 +301,14 @@ class HandData:
     draw_gesture: str = "NO_HAND"
     pose: str = "NONE"
     action_gesture: Optional[str] = None
+    hands_by_label: Dict[str, np.ndarray] = field(default_factory=dict)
 
 
 class HandTracker:
     """Single MediaPipe HandLandmarker (640x480 VIDEO mode), One-Euro filter, hysteresis pinch, and gestures."""
 
-    def __init__(self, model_path: str = DEFAULT_MODEL_PATH, cfg: Optional[Dict[str, Any]] = None):
-        self.model_path = model_path
+    def __init__(self, model_path: str = DEFAULT_MODEL_PATH, cfg: Optional[Dict[str, Any]] = None, num_hands: int = 1):
+        self.model_path, self.num_hands = model_path, int(np.clip(num_hands, 1, 2))
         c = clamp_calibration(cfg or DEFAULT_CALIBRATION)
         self.detection_confidence, self.pinch_threshold = c["confidence"], c["pinch_threshold"]
         self.sensitivity, self.usable_area, self.smoothing = c["sensitivity"], c["usable_area"], c["smoothing"]
@@ -335,7 +335,7 @@ class HandTracker:
         try:
             opts = mp_vision.HandLandmarkerOptions(
                 base_options=mp_python.BaseOptions(model_asset_path=self.model_path),
-                running_mode=mp_vision.RunningMode.VIDEO, num_hands=1,
+                running_mode=mp_vision.RunningMode.VIDEO, num_hands=self.num_hands,
                 min_hand_detection_confidence=self.detection_confidence,
                 min_hand_presence_confidence=self.detection_confidence,
                 min_tracking_confidence=self.detection_confidence,
@@ -344,6 +344,12 @@ class HandTracker:
             self.load_error = ""
         except Exception as exc:
             self._detector, self.load_error = None, f"Hand tracker init failed: {exc}"
+
+    def set_num_hands(self, num_hands: int):
+        target = int(np.clip(num_hands, 1, 2))
+        if target != self.num_hands:
+            self.num_hands = target
+            self._build_detector()
 
     def set_confidence(self, confidence: float):
         clamped = float(np.clip(confidence, 0.40, 0.90))
@@ -396,7 +402,13 @@ class HandTracker:
 
         palm_px = math.hypot(pts[17][0] - pts[0][0], pts[17][1] - pts[0][1]) + 1.0
         pose = classify_hand_pose(pts, palm_px, is_pinch)
-        return HandData(True, lm, pts, tip, p_ctr, pinch_norm, pinch_px, is_pinch, pinch_started, open_hand, draw_gesture, pose, self.gesture_debouncer.update(pose))
+        hands_map: Dict[str, np.ndarray] = {}
+        handed = getattr(result, "handedness", None) or []
+        for idx_h, h_lm in enumerate(result.hand_landmarks):
+            lbl = handed[idx_h][0].category_name if idx_h < len(handed) and handed[idx_h] else f"Hand{idx_h}"
+            if lbl not in hands_map:
+                hands_map[lbl] = np.array([(p.x, p.y, p.z) for p in h_lm], dtype=np.float32)
+        return HandData(True, lm, pts, tip, p_ctr, pinch_norm, pinch_px, is_pinch, pinch_started, open_hand, draw_gesture, pose, self.gesture_debouncer.update(pose), hands_map)
 
     @staticmethod
     def draw_skeleton(frame: np.ndarray, hand: HandData, bone_color=(255, 220, 40), dot_color=(245, 245, 255)):

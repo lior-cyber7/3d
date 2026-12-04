@@ -1,6 +1,6 @@
 # Combined Camera Studio
 
-A unified **Windows desktop Python application** combining **3D Liquid Cube**, **Air Drawing**, and **Selfie Puzzle** into a single OpenCV window (`1280×720`) with one shared camera pipeline, one MediaPipe hand tracker (`640×480` VIDEO mode), interactive calibration, custom gesture actions, and optional AR hand effects.
+A unified **Windows desktop Python application** combining **3D Globe**, **Air Drawing**, and **Selfie Puzzle** into a single OpenCV window (`1280×720`) with one shared camera pipeline, one MediaPipe hand tracker (`640×480` VIDEO mode), interactive calibration, custom gesture actions, and optional AR hand effects.
 
 ---
 
@@ -12,13 +12,14 @@ combined_camera_studio/
 ├── vision.py                  # Threaded camera capture, MediaPipe hand tracker, One-Euro filter
 ├── ui_helpers.py              # Glass HUD panels, buttons, toasts, AR Hand HUD [A], Fingertip FX [V]
 ├── modes/
-│   ├── liquid_cube.py         # Mode 1: 3D shaded cube + 260 fluid particles (ROI bloom)
+│   ├── globe.py               # Mode 1: Textured 3D Globe & 2-hand/1-hand gesture physics (3d-globe)
 │   ├── air_drawing.py         # Mode 2: Neon mid-air drawing canvas + PNG export
 │   └── selfie_puzzle.py       # Mode 3: 3x3 webcam selfie tile puzzle + live PIP
 ├── assets/
+│   ├── earth.jpg              # Earth texture (from 3d-globe / Three.js examples)
 │   └── hand_landmarker.task   # MediaPipe Hand Landmarker model
 ├── tests/
-│   └── test_studio.py         # 10 unit & integration tests
+│   └── test_studio.py         # Automated unit & integration tests
 ├── backup_originals/          # Unmodified copies of the 3 integrated source repos
 ├── requirements.txt
 ├── LICENSE
@@ -53,7 +54,7 @@ python main.py --camera "http://<phone-ip>:<port>/video"
 
 | Mode | Hand Gestures | Keyboard / Mouse Fallback |
 | --- | --- | --- |
-| **1. Liquid Cube (`1`)** | Open hand moves/rotates cube; Closed fist freezes; Pinch distance resizes | Mouse drag rotates; Wheel / `+` `-` resizes; `Space` freeze; `R` reset |
+| **1. 3D Globe (`1`)** | 2 hands pinch to move & resize; join & pull apart after `Summon [C]` to spawn; 1 pinch + other hand 2 fingers up to spin; 1-hand pinch-drag rotates | Mouse drag rotates; Wheel / `+` `-` resize; `Space` freeze; `C` hide for summon; `R` reset |
 | **2. Air Drawing (`2`)** | Index finger extended draws; Closed fist stops; Pinch HUD buttons & swatches | Mouse drag draws/erases; `1`–`8` colors; `E` eraser; `+`/`-` size; `[`/`]` glow; `U` undo; `C` clear; `S` save PNG |
 | **3. Selfie Puzzle (`3`)** | Pinch-drag capture region, pinch inside to snap; Pinch-drag tiles to swap | Mouse drag crop & tile swap; `F` quick selfie; `P` preview; `R` restart; `N` new selfie |
 
@@ -64,11 +65,11 @@ Global shortcuts: `K` Calibrate · `S` Camera Settings · `A` AR Hand HUD · `V`
 ## Camera, Calibration & Custom Gestures
 
 - **Local & Network Cameras**: Enter an integer index (`0`, `1`) or any full HTTP/MJPEG/RTSP URL in **Settings (`S`)** (no IP address is hardcoded). Local indices probe `MJPG`, `30 FPS`, and `CAP_PROP_BUFFERSIZE = 1`, logging the actual driver response in Settings alongside threaded latest-frame dropping.
-- **Metrics HUD**: Displays **App FPS**, **Hand-Tracking Time (ms)**, and **Camera Stream Rate (FPS)** separately.
+- **Metrics HUD**: Displays **App FPS**, **Hand-Tracking Time (ms)**, and **Camera Stream Rate (FPS)** separately. Hand tracking uses 1 hand everywhere except **3D Globe**, which switches the same tracker to 2 hands.
 - **Calibrate (`K`)**: Tune **Pointer Sensitivity**, **Usable Camera Area** (`60%–100%`), **Pinch Threshold**, **Pinch Stability**, and **One-Euro Cursor Smoothing** (`0.00–0.85`: higher reduces jitter at rest with slight lag; lower feels snappier), or apply **Low / Balanced / High / Reset Default**. Saved locally to `calibration.json`.
 - **Custom Gestures** (toggleable & cooldown-protected):
   - **Pinch**: Select menu cards, buttons & drag tiles.
-  - **Open Palm**: Pause / Resume in **Air Drawing** and **Selfie Puzzle** *(Liquid Cube uses Open Hand to spin and Fist to freeze)*.
+  - **Open Palm**: Pause / Resume in active modes.
   - **Thumbs-Up**: Show positive confirmation toast.
   - **Peace Sign**: Return to the Main Menu.
 - **Optional AR Effects**: Single-pass radial **AR Hand HUD (`A`)** and localized **Fingertip FX (`V`)** can be turned OFF anytime.
@@ -87,4 +88,4 @@ python -m unittest discover -s tests -v
 
 ## Attribution & License
 
-Licensed under the **MIT License**. See [`LICENSE`](./LICENSE) and [`THIRD_PARTY_NOTICES.md`](./THIRD_PARTY_NOTICES.md) for notices covering `3D-Liquid-Cube-Simulation`, `Gesture-Canvas`, `selfie-puzzle-game`, `Hand-AR`, and `Hand-Tracking-AR-UI`.
+See [`LICENSE`](./LICENSE) and [`THIRD_PARTY_NOTICES.md`](./THIRD_PARTY_NOTICES.md) for attribution covering `chrisoh-zip/3d-globe`, `Gesture-Canvas`, `selfie-puzzle-game`, `Hand-AR`, and `Hand-Tracking-AR-UI`.

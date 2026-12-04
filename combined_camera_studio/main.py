@@ -8,7 +8,7 @@ from typing import Any, Dict, Optional, Tuple
 import cv2
 import numpy as np
 
-from modes import AirDrawingMode, LiquidCubeMode, SelfiePuzzleMode
+from modes import AirDrawingMode, GlobeMode, SelfiePuzzleMode
 from ui_helpers import (
     ACCENT_CYAN, ACCENT_GREEN, ACCENT_ORANGE, ACCENT_PURPLE, ACCENT_RED, Button, FONT, FONT_SMALL,
     FPSCounter, FingertipFX, TEXT_MUTED, TEXT_PRIMARY, ToastQueue, draw_ar_hand_hud, draw_pointer, glass_panel,
@@ -20,7 +20,7 @@ from vision import (
 
 WIN_NAME = "Combined Camera Studio"
 MODE_MENU, MODE_SETTINGS, MODE_CALIBRATE = "MENU", "SETTINGS", "CALIBRATE"
-MODE_CUBE, MODE_DRAW, MODE_PUZZLE = "LIQUID_CUBE", "AIR_DRAWING", "SELFIE_PUZZLE"
+MODE_GLOBE, MODE_DRAW, MODE_PUZZLE = "3D_GLOBE", "AIR_DRAWING", "SELFIE_PUZZLE"
 _MENU_BG = np.full((WIN_H, WIN_W, 3), (14, 16, 26), dtype=np.uint8)
 
 
@@ -51,12 +51,12 @@ class StudioApp:
         self.flip, self.headless = flip, headless
         self.screen = self.prev_screen = MODE_MENU
         self.running, self.help_open, self.last_app_fps = True, False, 0.0
-        self.modes = {MODE_CUBE: LiquidCubeMode(), MODE_DRAW: AirDrawingMode(), MODE_PUZZLE: SelfiePuzzleMode()}
+        self.modes = {MODE_GLOBE: GlobeMode(), MODE_DRAW: AirDrawingMode(), MODE_PUZZLE: SelfiePuzzleMode()}
         self.camera_input, self.editing_camera = str(camera_source), False
 
         self.cards = [
-            (MODE_CUBE, Button(70, 210, 350, 340, ""), "Liquid Cube",
-             "3D fluid physics inside a cube. Open hand spins, fist freezes, pinch resizes.", "Hand: Open / Fist / Pinch", ACCENT_CYAN),
+            (MODE_GLOBE, Button(70, 210, 350, 340, ""), "3D Globe",
+             "Interactive textured Earth over live video. Pinch both hands to resize/move, spin, or drag.", "Hand: 2-Hand Pinch / Drag", ACCENT_CYAN),
             (MODE_DRAW, Button(465, 210, 350, 340, ""), "Air Drawing",
              "Draw glowing neon strokes in mid-air with particles, eraser, undo, and PNG save.", "Hand: Index = Draw | Fist = Stop", ACCENT_GREEN),
             (MODE_PUZZLE, Button(860, 210, 350, 340, ""), "Selfie Puzzle",
@@ -111,6 +111,7 @@ class StudioApp:
         if target in (MODE_SETTINGS, MODE_CALIBRATE) and self.screen not in (MODE_SETTINGS, MODE_CALIBRATE):
             self.prev_screen = self.screen
         self.editing_camera, self.help_open, self.screen = target == MODE_SETTINGS, False, target
+        self.tracker.set_num_hands(2 if target == MODE_GLOBE else 1)
         self.tracker.debouncer.reset(); self.tracker.gesture_debouncer.reset()
 
     def _pointer(self, hand: HandData) -> Tuple[Optional[Tuple[int, int]], bool]:
@@ -127,10 +128,8 @@ class StudioApp:
         elif act == "THUMBS_UP" and self.cfg["gesture_thumbs"]:
             self.toasts.push(self.cfg["thumbs_phrase"])
         elif act == "OPEN_PALM" and self.cfg["gesture_pause"]:
-            if self.screen in (MODE_DRAW, MODE_PUZZLE):
+            if self.screen in self.modes:
                 self.toasts.push("Paused (Open Palm)" if self.modes[self.screen].toggle_pause() else "Resumed")
-            elif self.screen == MODE_CUBE:
-                self.toasts.push("Liquid Cube: Open hand rotates, Fist freezes")
             else:
                 self.toasts.push("Open Palm: Pause/Resume active in modes")
 
@@ -148,8 +147,8 @@ class StudioApp:
             ("Pinch (Thumb+Index)", "Select menu cards, buttons & drag tiles"),
             ("Peace Sign", "Return to Main Menu (when enabled)"),
             ("Thumbs-Up", "Show confirmation toast (when enabled)"),
-            ("Open Palm", "Pause/Resume in Air Drawing & Selfie Puzzle"),
-            ("Liquid Cube Note", "Open hand rotates cube; Closed Fist freezes"),
+            ("Open Palm", "Pause / Resume in active modes"),
+            ("3D Globe (2 Hands)", "Both pinch: summon/move/resize | Pinch+2 fingers: spin"),
             ("Keys: K / S / A / V / H", "Calibrate / Settings / AR HUD / FX / Help"),
             ("Keys: 1-3 / M / Esc", "Open Mode / Back to Menu / Quit on Menu"),
         ]):
@@ -198,7 +197,7 @@ class StudioApp:
                 elif self.btn_fx.contains(pt): self.cfg["fx_enabled"] = not self.cfg["fx_enabled"]; self._apply_cfg(True)
                 elif self.btn_help.contains(pt): self.help_open = not self.help_open
 
-        if key in (ord("1"), ord("2"), ord("3")): self.switch_mode((MODE_CUBE, MODE_DRAW, MODE_PUZZLE)[key - ord("1")])
+        if key in (ord("1"), ord("2"), ord("3")): self.switch_mode((MODE_GLOBE, MODE_DRAW, MODE_PUZZLE)[key - ord("1")])
         elif key == ord("s"): self.switch_mode(MODE_SETTINGS)
         elif key == ord("k"): self.switch_mode(MODE_CALIBRATE)
 

@@ -1,11 +1,17 @@
 # Third-Party Notices and Attribution
 
-Combined Camera Studio incorporates, adapts, and shares code from the following
-three open-source projects, all licensed under the MIT License:
+Combined Camera Studio integrates **3D Globe**, **Gesture-Canvas**, and **selfie-puzzle-game**, using `Hand-AR` and `Hand-Tracking-AR-UI` as references (with an archived copy of `3D-Liquid-Cube-Simulation` kept in `backup_originals/`):
 
 ---
 
-## 1. 3D-Liquid-Cube-Simulation
+## 1. 3D Globe (Active Mode 1)
+- Source: https://github.com/chrisoh-zip/3d-globe
+- Author: chrisoh-zip
+- License Notice: No separate LICENSE file is declared in the upstream `chrisoh-zip/3d-globe` repository (integrated directly at user request). Included `assets/earth.jpg` (`earth_atmos_2048.jpg`) originates from Three.js examples (MIT License).
+
+---
+
+## 1b. 3D-Liquid-Cube-Simulation (Replaced in Active App; Retained in `backup_originals/`)
 - Source: https://github.com/Subham503/3D-Liquid-Cube-Simulation
 - Author: Subham (Subham503)
 - License: MIT License
