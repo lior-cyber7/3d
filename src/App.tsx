@@ -96,7 +96,7 @@ python main.py`;
 const LINE_COUNTS = [
   { project: 'Originals combined total (before integration)', physical: '3,248', code: '2,450' },
   { project: 'combined_camera_studio v4 (3 modes: Globe, Drawing, Puzzle)', physical: '1,740', code: '1,490' },
-  { project: 'combined_camera_studio v5 (+ Mode 4: X-Ray Mirror bridge)', physical: '1,994', code: '1,717', strong: true },
+  { project: 'combined_camera_studio v5 (+ X-Ray Mirror + Camera Switcher)', physical: '2,207', code: '1,913', strong: true },
 ];
 
 const BENCHMARKS = [
@@ -138,7 +138,7 @@ export default function App() {
               Windows Setup
             </a>
             <a href="#camera" className="hover:text-slate-900 transition-colors whitespace-nowrap shrink-0">
-              Camera URL
+              Webcam &amp; DroidCam
             </a>
             <a href="#verification" className="hover:text-slate-900 transition-colors whitespace-nowrap shrink-0">
               Verification
@@ -191,9 +191,10 @@ export default function App() {
               </a>
             </div>
             <p className="text-sm text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-4 py-3">
-              Verification notice: Automated unit tests, HTTP camera bridge benchmarks, and headless Chromium WebGL
-              checks passed on Linux, while live Windows webcam capture, DroidCam URL streaming, and Edge WebView2
-              windowing have not yet been verified on physical Windows hardware.
+              Verification notice: Automated unit tests, camera source detection/switching tests, HTTP bridge
+              benchmarks, and headless Chromium WebGL checks passed on Linux, while live Windows webcam capture,
+              DroidCam USB/Wi-Fi phone streaming, and Edge WebView2 windowing have not yet been verified on physical
+              Windows hardware.
             </p>
           </div>
 
@@ -313,27 +314,35 @@ export default function App() {
           </div>
 
           <div id="camera" className="lg:col-span-5 space-y-4">
-            <h2 className="text-2xl font-bold tracking-tight text-slate-900">Camera &amp; Stream URL</h2>
+            <h2 className="text-2xl font-bold tracking-tight text-slate-900">Camera Options (Webcam &amp; DroidCam)</h2>
             <div className="rounded-xl border border-slate-200 bg-white p-6 space-y-4 text-sm text-slate-600">
               <p>
                 Open <strong className="font-semibold text-slate-900">Settings (S)</strong> from the Main Menu or pass{' '}
-                <code className="text-slate-900">--camera</code> on startup.
+                <code className="text-slate-900">--camera</code> on startup. Your selected camera stays active across all
+                four modes and is saved in <code className="text-slate-900">calibration.json</code>.
               </p>
               <ul className="space-y-2 list-disc pl-5">
                 <li>
-                  <strong className="font-semibold text-slate-900">Local webcam:</strong> enter an integer index such as{' '}
-                  <code className="text-slate-900">0</code> or <code className="text-slate-900">1</code>.
+                  <strong className="font-semibold text-slate-900">Built-in / USB Webcam:</strong> auto-detected local
+                  cameras appear as clickable buttons (or click <strong className="text-slate-900">Detect Cameras</strong>{' '}
+                  / enter index <code className="text-slate-900">0</code> or <code className="text-slate-900">1</code>).
                 </li>
                 <li>
-                  <strong className="font-semibold text-slate-900">Phone / DroidCam / IP camera:</strong> enter the full
-                  HTTP/MJPEG or RTSP URL shown by your phone app (e.g.,{' '}
-                  <code className="text-slate-900">http://&lt;phone-ip&gt;:&lt;port&gt;/video</code>) and click{' '}
-                  <strong className="font-semibold text-slate-900">Apply Camera</strong>.
+                  <strong className="font-semibold text-slate-900">DroidCam (USB):</strong> start DroidCam PC Client
+                  over USB, pick <strong className="text-slate-900">DroidCam (USB)</strong>, or click the detected
+                  virtual <code className="text-slate-900">DroidCam</code> camera slot.
+                </li>
+                <li>
+                  <strong className="font-semibold text-slate-900">DroidCam (Wi-Fi):</strong> pick{' '}
+                  <strong className="text-slate-900">DroidCam (Wi-Fi)</strong>, enter your phone IP (e.g.,{' '}
+                  <code className="text-slate-900">192.168.x.x:4747</code>), and press{' '}
+                  <strong className="text-slate-900">Connect / Apply</strong> (auto-tries{' '}
+                  <code className="text-slate-900">/video</code> and <code className="text-slate-900">/mjpegfeed</code>).
                 </li>
               </ul>
               <p className="text-xs text-slate-500">
-                No IP address is hardcoded. If the camera fails to open, the window stays open with an error banner so
-                you can fix the source in Settings without restarting.
+                No IP address is hardcoded. If a camera fails to open, the window stays open with an error banner so you
+                can pick another source in Settings without restarting.
               </p>
             </div>
           </div>
@@ -403,7 +412,7 @@ export default function App() {
       <footer className="border-t border-slate-200 bg-white">
         <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-4 px-6 py-6 text-xs text-slate-500">
           <span>Combined Camera Studio · MIT License · Attribution preserved in THIRD_PARTY_NOTICES.md</span>
-          <span>10/10 automated unit &amp; integration tests passed (headless synthetic 1280×720 AVI)</span>
+          <span>12/12 automated unit &amp; integration tests passed (headless synthetic 1280×720 AVI)</span>
         </div>
       </footer>
     </div>

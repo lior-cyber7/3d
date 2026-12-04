@@ -44,11 +44,19 @@ pip install -r requirements.txt
 python main.py
 ```
 
-Launch with a specific webcam index, phone-camera stream URL, or video file:
+### Camera Options (Built-in / USB Webcam & DroidCam)
+
+Open **Settings (`S`)** from the Main Menu to switch cameras without restarting—the active selection is saved in `calibration.json` and shared by all four modes:
+
+1. **Built-in / USB Webcam**: Automatically detected local camera slots (laptop webcam or external USB webcam) appear as clickable buttons—click a slot or click **Detect Cameras**.
+2. **DroidCam (USB)**: Start the **DroidCam PC Client** connected to your phone over USB, open **Settings (`S`)** -> **DroidCam (USB)** (or **Detect Cameras**), and click the detected `DroidCam` slot.
+3. **DroidCam (Wi-Fi)**: Start DroidCam on your phone, click **DroidCam (Wi-Fi)** in **Settings (`S`)**, type your phone IP (e.g. `192.168.x.x:4747`), and press `Enter` or **Connect / Apply** (automatically checks `/video` and `/mjpegfeed`).
+
+You can also pass `--camera` directly on startup:
 
 ```powershell
 python main.py --camera 0
-python main.py --camera "http://<phone-ip>:<port>/video"
+python main.py --camera "http://<phone-ip>:4747/video"
 ```
 
 ---
@@ -79,7 +87,7 @@ Global shortcuts: `K` Calibrate · `S` Camera Settings · `A` AR Hand HUD · `V`
 python -m unittest discover -s tests -v
 ```
 
-*(Note: Live physical Windows webcam capture, DroidCam Wi-Fi URL streaming, and Edge `pywebview`/WebView2 rendering have not yet been verified on physical Windows hardware; automated verification runs headless on Linux using synthetic video, local HTTP bridge tests, and headless Chromium WebGL checks.)*
+*(Note: Live physical Windows Built-in webcam capture, DroidCam USB / Wi-Fi smartphone streaming, and Edge `pywebview`/WebView2 rendering have not yet been verified on physical Windows hardware; automated verification (`12/12` tests) runs headless on Linux using synthetic video, mocked camera probes, local HTTP bridge tests, and headless Chromium WebGL checks.)*
 
 ---
 

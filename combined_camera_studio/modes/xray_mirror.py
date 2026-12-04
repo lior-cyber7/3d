@@ -52,6 +52,7 @@ class XRayBridgeServer:
     def status_dict(self) -> Dict[str, Any]:
         return {
             "camera_live": bool(self.camera and self.camera.is_live), "camera_source": str(getattr(self.camera, "source_str", "")),
+            "camera_kind": str(getattr(self.camera, "source_kind", "")),
             "camera_fps": round(float(getattr(self.camera, "stream_fps", 0.0)), 1), "mirror": bool(self.mirror_getter()),
             "bridge_fps": round(self.bridge_fps, 1), "encode_ms": round(self.last_encode_ms, 2),
             "frames_served": self.frames_served, "runtime": self.runtime_label,
@@ -190,7 +191,7 @@ class XRayMirrorMode:
         cv2.putText(frame, "X-Ray Mirror Active (Three.js + Face & Hand Landmarkers)", (80, 134), FONT, 0.86, TEXT_PRIMARY, 2, cv2.LINE_AA)
         cv2.putText(frame, f"Runtime: {self.runtime_mode}   |   Local Camera Bridge: {self.url}", (80, 174), FONT_SMALL, 0.50, ACCENT_CYAN, 1, cv2.LINE_AA)
         lines = (
-            f"Shared Camera: {st.get('camera_source', '?')}  ({'LIVE' if st.get('camera_live') else 'NOT LIVE'})   |   Mirror Flip: {'ON' if st.get('mirror', True) else 'OFF'}",
+            f"Shared Camera: {st.get('camera_source', '?')} [{st.get('camera_kind', '')}] ({'LIVE' if st.get('camera_live') else 'NOT LIVE'}) | Mirror: {'ON' if st.get('mirror', True) else 'OFF'}",
             f"Bridge Served FPS: {st.get('bridge_fps', 0.0):.1f}   |   JPEG Encode: {st.get('encode_ms', 0.0):.2f} ms   |   Cam Rate: {st.get('camera_fps', 0.0):.1f} FPS",
             f"Frames Delivered: {st.get('frames_served', 0)}   (DirectShow single-camera lock avoided via 127.0.0.1 bridge)",
             "Click 'Back to Menu' inside X-Ray Mirror, close its window, or press M here to release bridge.",

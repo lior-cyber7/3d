@@ -1,12 +1,12 @@
 """Combined Camera Studio -- Single-window, single-camera interactive desktop app."""
 
-import argparse, textwrap
+import argparse, textwrap, threading
 from dataclasses import dataclass
-from typing import Any, Dict, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 import cv2, numpy as np
 from modes import AirDrawingMode, GlobeMode, SelfiePuzzleMode, XRayMirrorMode
 from ui_helpers import ACCENT_CYAN, ACCENT_GREEN, ACCENT_ORANGE, ACCENT_PURPLE, ACCENT_RED, Button, FONT, FONT_SMALL, FPSCounter, FingertipFX, TEXT_MUTED, TEXT_PRIMARY, ToastQueue, draw_ar_hand_hud, draw_pointer, glass_panel
-from vision import CALIBRATION_PATH, CALIBRATION_PRESETS, CameraSource, DEFAULT_CALIBRATION, HandData, HandTracker, WIN_H, WIN_W, clamp_calibration, load_calibration, save_calibration
+from vision import CALIBRATION_PATH, CALIBRATION_PRESETS, CameraSource, DEFAULT_CALIBRATION, HandData, HandTracker, WIN_H, WIN_W, clamp_calibration, detect_available_cameras, load_calibration, normalize_camera_input, save_calibration
 
 WIN_NAME = "Combined Camera Studio"
 MODE_MENU, MODE_SETTINGS, MODE_CALIBRATE = "MENU", "SETTINGS", "CALIBRATE"
@@ -30,10 +30,11 @@ class MouseState:
 class StudioApp:
     """Coordinates shared camera, hand tracking, calibration, gestures, AR HUD, and 4 modes."""
 
-    def __init__(self, camera_source: str = "0", flip: bool = True, headless: bool = False, calibration_path: str = CALIBRATION_PATH):
+    def __init__(self, camera_source: Optional[str] = None, flip: bool = True, headless: bool = False, calibration_path: str = CALIBRATION_PATH):
         self.calibration_path = calibration_path
         self.cfg: Dict[str, Any] = load_calibration(self.calibration_path)
-        self.camera = CameraSource(camera_source, WIN_W, WIN_H)
+        init_src = str(camera_source) if camera_source is not None else (self.cfg.get("camera_source") or "0")
+        self.camera = CameraSource(init_src, WIN_W, WIN_H)
         self.tracker = HandTracker(cfg=self.cfg)
         self.fps, self.fx = FPSCounter(), FingertipFX(enabled=self.cfg["fx_enabled"])
         self.ar_hud_enabled = self.cfg["ar_hud_enabled"]
@@ -42,7 +43,10 @@ class StudioApp:
         self.screen = self.prev_screen = MODE_MENU
         self.running, self.help_open, self.last_app_fps = True, False, 0.0
         self.modes = {MODE_GLOBE: GlobeMode(), MODE_DRAW: AirDrawingMode(), MODE_PUZZLE: SelfiePuzzleMode(), MODE_XRAY: XRayMirrorMode()}
-        self.camera_input, self.editing_camera = str(camera_source), False
+        self.camera_input, self.editing_camera = init_src, False
+        self.camera_preset = "droidcam_wifi" if "://" in init_src else "builtin"
+        self.detected_cameras: List[Dict[str, Any]] = []
+        self.scanning_cameras = False
 
         self.cards = [
             (MODE_GLOBE, Button(48, 205, 278, 345, ""), "3D Globe",
@@ -62,10 +66,15 @@ class StudioApp:
         self.btn_help = Button(WIN_W - 140, WIN_H - 46, 100, 32, "Help [H]")
         self.btn_menu = Button(16, 16, 108, 36, "Menu [M]")
 
-        self.btn_cam_box, self.btn_cam_apply = Button(370, 170, 510, 44, ""), Button(895, 170, 165, 44, "Apply Camera")
-        self.btn_mirror = Button(370, 265, 200, 40, "")
-        self.btn_conf_dn, self.btn_conf_up = Button(370, 330, 48, 40, "-"), Button(530, 330, 48, 40, "+")
-        self.btn_set_cal, self.btn_set_back = Button(370, 540, 180, 44, "Calibrate [K]"), Button(570, 540, 180, 44, "Back [Esc]")
+        self.btn_mode_builtin = Button(92, 116, 224, 38, "Built-in / USB Cam")
+        self.btn_mode_dc_usb = Button(328, 116, 210, 38, "DroidCam (USB)")
+        self.btn_mode_dc_wifi = Button(550, 116, 210, 38, "DroidCam (Wi-Fi)")
+        self.btn_cam_scan = Button(774, 116, 176, 38, "Detect Cameras")
+        self.btn_cam_slots = [Button(92 + (i % 2) * 345, 198 + (i // 2) * 46, 335, 38, "") for i in range(4)]
+        self.btn_cam_box, self.btn_cam_apply = Button(92, 334, 515, 42, ""), Button(619, 334, 165, 42, "Connect / Apply")
+        self.btn_mirror = Button(92, 428, 210, 38, "")
+        self.btn_conf_dn, self.btn_conf_up = Button(490, 428, 44, 38, "-"), Button(618, 428, 44, 38, "+")
+        self.btn_set_cal, self.btn_set_back = Button(92, 588, 190, 44, "Calibrate [K]"), Button(298, 588, 190, 44, "Back [Esc]")
 
         self.cal_presets = {k: Button(756 + i * 102, 118, 94, 34, k) for i, k in enumerate(["Low", "Balanced", "High"])}
         self.btn_cal_reset = Button(1062, 118, 162, 34, "Reset Default")
@@ -82,6 +91,34 @@ class StudioApp:
 
     def start(self): self.camera.open(self.camera_input)
 
+    def refresh_detected_cameras(self, probe_fn=None, friendly_names=None):
+        self.detected_cameras = detect_available_cameras(5, self.camera, probe_fn=probe_fn, friendly_names=friendly_names)
+        self.scanning_cameras = False
+        return self.detected_cameras
+
+    def scan_cameras_async(self):
+        if self.scanning_cameras: return
+        self.scanning_cameras = True
+        def _run():
+            try: self.refresh_detected_cameras()
+            finally: self.scanning_cameras = False
+        threading.Thread(target=_run, daemon=True).start()
+
+    def connect_camera(self, raw_source: str, friendly_label: str = "") -> bool:
+        norm, err = normalize_camera_input(raw_source, droidcam_wifi=(self.camera_preset == "droidcam_wifi"))
+        if err:
+            self.camera.last_error = err; self.toasts.push("Invalid camera address"); return False
+        self.camera_input = norm
+        ok = self.camera.open(norm, friendly_label=friendly_label)
+        if ok:
+            self.cfg["camera_source"] = self.camera.source_str
+            if "://" in self.camera.source_str: self.cfg["last_droidcam_url"] = self.camera.source_str
+            save_calibration(self.cfg, self.calibration_path)
+            self.toasts.push(f"Connected: {self.camera.source_kind}")
+        else:
+            self.toasts.push("Camera connection failed")
+        return ok
+
     def _apply_cfg(self, persist: bool = True):
         self.cfg = clamp_calibration(self.cfg)
         self.tracker.apply_calibration(self.cfg)
@@ -95,7 +132,10 @@ class StudioApp:
             self.cfg.update(CALIBRATION_PRESETS[name]); self.cfg["preset"] = name; self._apply_cfg(True)
 
     def reset_calibration(self):
-        self.cfg = dict(DEFAULT_CALIBRATION); self._apply_cfg(True)
+        cam_src, dc_url = self.cfg.get("camera_source", ""), self.cfg.get("last_droidcam_url", "")
+        self.cfg = dict(DEFAULT_CALIBRATION)
+        self.cfg["camera_source"], self.cfg["last_droidcam_url"] = cam_src, dc_url
+        self._apply_cfg(True)
 
     def switch_mode(self, target: str):
         if self.screen == MODE_XRAY and target != MODE_XRAY:
@@ -106,7 +146,9 @@ class StudioApp:
                 self.modes[MODE_XRAY].activate(self.camera, lambda: self.flip, launch_ui=not self.headless)
         if target in (MODE_SETTINGS, MODE_CALIBRATE) and self.screen not in (MODE_SETTINGS, MODE_CALIBRATE):
             self.prev_screen = self.screen
-        self.editing_camera, self.help_open, self.screen = target == MODE_SETTINGS, False, target
+        self.editing_camera, self.help_open, self.screen = (target == MODE_SETTINGS and self.camera_preset == "droidcam_wifi"), False, target
+        if target == MODE_SETTINGS and not self.headless and not self.detected_cameras:
+            self.scan_cameras_async()
         self.tracker.set_num_hands(2 if target == MODE_GLOBE else 1)
         self.tracker.debouncer.reset(); self.tracker.gesture_debouncer.reset()
 
@@ -281,43 +323,98 @@ class StudioApp:
         draw_pointer(frame, ptr, pinching=hand.is_pinching)
 
     def _render_settings(self, frame: np.ndarray, hand: HandData, key: int):
+        cam_preview = frame.copy() if self.camera.is_live else None
         frame[:] = (16, 18, 28)
-        glass_panel(frame, 140, 70, WIN_W - 280, WIN_H - 130, alpha=0.92, border_color=ACCENT_CYAN)
-        cv2.putText(frame, "Camera & Tracking Settings", (180, 122), FONT, 0.95, TEXT_PRIMARY, 2, cv2.LINE_AA)
+        glass_panel(frame, 60, 42, WIN_W - 120, WIN_H - 84, alpha=0.92, border_color=ACCENT_CYAN)
+        cv2.putText(frame, "Camera & Tracking Settings", (92, 86), FONT, 0.90, TEXT_PRIMARY, 2, cv2.LINE_AA)
+        cv2.putText(frame, f"Active: {self.camera.source_kind}", (815, 84), FONT_SMALL, 0.52, ACCENT_GREEN if self.camera.is_live else ACCENT_ORANGE, 1, cv2.LINE_AA)
 
         if self.editing_camera and key != -1:
-            if key in (8, 127):
-                self.camera_input = self.camera_input[:-1]
-            elif key == 13:
-                self.toasts.push("Camera connected" if self.camera.open(self.camera_input) else "Camera connection failed")
-            elif 32 <= key <= 126 and len(self.camera_input) < 80:
-                self.camera_input += chr(key)
+            if key in (8, 127): self.camera_input = self.camera_input[:-1]
+            elif key == 13: self.connect_camera(self.camera_input)
+            elif 32 <= key <= 126 and len(self.camera_input) < 100: self.camera_input += chr(key)
 
-        cv2.putText(frame, "Camera Source:", (180, 198), FONT_SMALL, 0.54, TEXT_PRIMARY, 1, cv2.LINE_AA)
+        self.btn_mode_builtin.active = self.camera_preset == "builtin"
+        self.btn_mode_dc_usb.active = self.camera_preset == "droidcam_usb"
+        self.btn_mode_dc_wifi.active = self.camera_preset == "droidcam_wifi"
+        for b, acc in ((self.btn_mode_builtin, ACCENT_CYAN), (self.btn_mode_dc_usb, ACCENT_GREEN),
+                       (self.btn_mode_dc_wifi, ACCENT_PURPLE), (self.btn_cam_scan, ACCENT_ORANGE)):
+            b.draw(frame, hovered=b.contains(self.mouse.pos), accent=acc)
+
+        cams = list(self.detected_cameras[:4])
+        lbl_scan = "Scanning local cameras..." if self.scanning_cameras else "Available Local Cameras (Built-in / USB / DroidCam USB):"
+        cv2.putText(frame, lbl_scan, (92, 184), FONT_SMALL, 0.48, TEXT_PRIMARY, 1, cv2.LINE_AA)
+        if not cams and not self.scanning_cameras:
+            cv2.putText(frame, "No local indices found (press Detect Cameras or connect via DroidCam Wi-Fi below).", (92, 232), FONT_SMALL, 0.45, TEXT_MUTED, 1, cv2.LINE_AA)
+        for i, cam_info in enumerate(cams):
+            btn = self.btn_cam_slots[i]
+            btn.label = f"{cam_info['label'][:22]} ({cam_info['res']})"
+            btn.active = self.camera.is_live and str(self.camera.source_str) == cam_info["source"]
+            btn.draw(frame, hovered=btn.contains(self.mouse.pos), accent=ACCENT_GREEN if "DroidCam" in cam_info["kind"] else ACCENT_CYAN)
+
+        cv2.putText(frame, "Manual Camera Index or DroidCam Wi-Fi URL:", (92, 320), FONT_SMALL, 0.48, TEXT_PRIMARY, 1, cv2.LINE_AA)
         box = self.btn_cam_box
         glass_panel(frame, box.x, box.y, box.w, box.h, 0.95, ACCENT_GREEN if self.editing_camera else ACCENT_CYAN, (10, 12, 20), 2)
         cursor_ch = "_" if (self.editing_camera and int(cv2.getTickCount() / cv2.getTickFrequency() * 2) % 2 == 0) else ""
-        cv2.putText(frame, (self.camera_input + cursor_ch)[-44:], (box.x + 14, box.y + 29), FONT_SMALL, 0.56, TEXT_PRIMARY, 1, cv2.LINE_AA)
-        self.btn_cam_apply.draw(frame, hovered=self.btn_cam_apply.contains(self.mouse.pos))
-        cv2.putText(frame, "Enter index (0, 1) OR stream URL (e.g. http://<phone-ip>:<port>/video or rtsp://...)", (370, 238), FONT_SMALL, 0.44, TEXT_MUTED, 1, cv2.LINE_AA)
+        shown_txt = (self.camera_input + cursor_ch)[-44:] if (self.camera_input or cursor_ch) else "192.168.x.x:4747 or http://<phone-ip>:4747/video"
+        cv2.putText(frame, shown_txt, (box.x + 14, box.y + 27), FONT_SMALL, 0.52, TEXT_PRIMARY if self.camera_input else TEXT_MUTED, 1, cv2.LINE_AA)
+        self.btn_cam_apply.draw(frame, hovered=self.btn_cam_apply.contains(self.mouse.pos), accent=ACCENT_GREEN)
+        tips = {"droidcam_wifi": "DroidCam Wi-Fi: enter phone IP:4747 + Apply (auto tries /video & /mjpegfeed)",
+                "droidcam_usb": "DroidCam USB: open DroidCam PC Client, click Detect Cameras, or enter index (1)",
+                "builtin": "Built-in / USB: pick a detected camera above or type index (0, 1) / stream URL"}
+        cv2.putText(frame, tips[self.camera_preset], (92, 398), FONT_SMALL, 0.42, TEXT_MUTED, 1, cv2.LINE_AA)
 
         self.btn_mirror.label, self.btn_mirror.active = f"Mirror Flip: {'ON' if self.flip else 'OFF'}", self.flip
         self.btn_mirror.draw(frame, hovered=self.btn_mirror.contains(self.mouse.pos))
-        cv2.putText(frame, "Hand Confidence:", (180, 356), FONT_SMALL, 0.54, TEXT_PRIMARY, 1, cv2.LINE_AA)
+        cv2.putText(frame, "Hand Confidence:", (330, 453), FONT_SMALL, 0.50, TEXT_PRIMARY, 1, cv2.LINE_AA)
         self.btn_conf_dn.draw(frame, hovered=self.btn_conf_dn.contains(self.mouse.pos))
-        cv2.putText(frame, f"{self.cfg['confidence']:.2f}", (440, 356), FONT_SMALL, 0.56, ACCENT_CYAN, 1, cv2.LINE_AA)
+        cv2.putText(frame, f"{self.cfg['confidence']:.2f}", (554, 453), FONT_SMALL, 0.54, ACCENT_CYAN, 1, cv2.LINE_AA)
         self.btn_conf_up.draw(frame, hovered=self.btn_conf_up.contains(self.mouse.pos))
 
-        cv2.putText(frame, f"Backend Info: {self.camera.buffer_prop_note}", (180, 424), FONT_SMALL, 0.46, TEXT_MUTED, 1, cv2.LINE_AA)
-        status_msg = f"Connected: {self.camera.source_str}  (Stream Rate: {self.camera.stream_fps:.1f} FPS)" if self.camera.is_live else self.camera.last_error
-        cv2.putText(frame, status_msg[:92], (180, 474), FONT_SMALL, 0.50, ACCENT_GREEN if self.camera.is_live else ACCENT_RED, 1, cv2.LINE_AA)
+        cv2.putText(frame, f"Backend Info: {self.camera.buffer_prop_note}", (92, 498), FONT_SMALL, 0.44, TEXT_MUTED, 1, cv2.LINE_AA)
+        status_msg = f"Connected: {self.camera.source_str}  ({self.camera.stream_fps:.1f} FPS)" if self.camera.is_live else self.camera.last_error
+        cv2.putText(frame, status_msg[:76], (92, 534), FONT_SMALL, 0.48, ACCENT_GREEN if self.camera.is_live else ACCENT_RED, 1, cv2.LINE_AA)
         self.btn_set_cal.draw(frame, hovered=self.btn_set_cal.contains(self.mouse.pos), accent=ACCENT_PURPLE)
         self.btn_set_back.draw(frame, hovered=self.btn_set_back.contains(self.mouse.pos))
 
+        px, py, pw, ph = 815, 174, 365, 206
+        glass_panel(frame, px - 8, py - 8, pw + 16, ph + 188, alpha=0.72, border_color=(70, 82, 110))
+        if cam_preview is not None:
+            frame[py:py + ph, px:px + pw] = cv2.resize(cam_preview, (pw, ph))
+        else:
+            cv2.rectangle(frame, (px, py), (px + pw, py + ph), (22, 26, 40), -1)
+            cv2.putText(frame, "Camera Offline", (px + 108, py + 110), FONT_SMALL, 0.60, ACCENT_RED, 1, cv2.LINE_AA)
+        cv2.rectangle(frame, (px, py), (px + pw, py + ph), ACCENT_GREEN if self.camera.is_live else ACCENT_RED, 2)
+        guide = ("Phone Setup (DroidCam):", "1. Wi-Fi: Enter phone IP:4747 above", "2. USB: Open DroidCam PC Client,", "   then pick 'DroidCam' or click Detect", "Applies cleanly to all 4 studio modes.")
+        for gi, gtxt in enumerate(guide):
+            cv2.putText(frame, gtxt, (px + 4, py + ph + 30 + gi * 28), FONT_SMALL, 0.43, ACCENT_CYAN if gi == 0 else TEXT_MUTED, 1, cv2.LINE_AA)
+
         ptr, clicked = self._pointer(hand)
         if clicked and ptr:
-            if self.btn_cam_box.contains(ptr): self.editing_camera = True
-            elif self.btn_cam_apply.contains(ptr): self.toasts.push("Camera connected" if self.camera.open(self.camera_input) else "Camera connection failed")
+            if self.btn_mode_builtin.contains(ptr):
+                self.camera_preset, self.editing_camera = "builtin", False
+                loc = next((c for c in self.detected_cameras if "DroidCam" not in c["kind"]), None)
+                self.connect_camera(loc["source"] if loc else "0", loc["label"] if loc else "")
+            elif self.btn_mode_dc_usb.contains(ptr):
+                self.camera_preset, self.editing_camera = "droidcam_usb", False
+                if not self.detected_cameras and not self.headless: self.refresh_detected_cameras()
+                dc = next((c for c in self.detected_cameras if "DroidCam" in c["kind"]), None)
+                if dc: self.connect_camera(dc["source"], dc["label"])
+                else: self.camera_input = "1"; self.toasts.push("Pick DroidCam index or click Detect")
+            elif self.btn_mode_dc_wifi.contains(ptr):
+                self.camera_preset, self.editing_camera = "droidcam_wifi", True
+                if not self.camera_input or self.camera_input.isdigit():
+                    self.camera_input = self.cfg.get("last_droidcam_url", "")
+            elif self.btn_cam_scan.contains(ptr):
+                self.scan_cameras_async(); self.toasts.push("Scanning cameras...")
+            elif any(btn.contains(ptr) for btn in self.btn_cam_slots[:len(cams)]):
+                for i, cam_info in enumerate(cams):
+                    if self.btn_cam_slots[i].contains(ptr):
+                        self.editing_camera = False
+                        self.camera_preset = "droidcam_usb" if "DroidCam" in cam_info["kind"] else "builtin"
+                        self.connect_camera(cam_info["source"], cam_info["label"]); break
+            elif self.btn_cam_box.contains(ptr): self.editing_camera = True
+            elif self.btn_cam_apply.contains(ptr): self.connect_camera(self.camera_input)
             elif self.btn_mirror.contains(ptr): self.flip = not self.flip
             elif self.btn_conf_dn.contains(ptr) or self.btn_conf_up.contains(ptr):
                 self.cfg["confidence"] += -0.05 if self.btn_conf_dn.contains(ptr) else 0.05; self._apply_cfg(True)
@@ -430,7 +527,7 @@ class StudioApp:
 
 def main():
     parser = argparse.ArgumentParser(description="Combined Camera Studio")
-    parser.add_argument("--camera", default="0", help="Camera index (e.g. 0) or stream URL / video path")
+    parser.add_argument("--camera", default=None, help="Camera index (e.g. 0), DroidCam URL, or video path")
     parser.add_argument("--no-flip", action="store_true", help="Disable horizontal mirror flip")
     args = parser.parse_args()
     StudioApp(camera_source=args.camera, flip=not args.no_flip).run()

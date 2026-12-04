@@ -22,7 +22,8 @@ from modes.selfie_puzzle import BOARD_X, BOARD_Y, PIECE_PX, Puzzle, TILE_GAP
 from ui_helpers import FingertipFX, draw_ar_hand_hud
 from vision import (
     CameraSource, GestureDebouncer, HandData, HandTracker, PinchDebouncer, WIN_H, WIN_W,
-    _OneEuro2D, classify_hand_pose, load_calibration, parse_camera_source, save_calibration,
+    _OneEuro2D, classify_camera_source, classify_hand_pose, detect_available_cameras,
+    load_calibration, normalize_camera_input, parse_camera_source, save_calibration,
 )
 
 
@@ -403,6 +404,102 @@ class TestStudioCore(unittest.TestCase):
                 self.assertIsNone(app.tracker._detector)
             finally:
                 air_mod.SAVE_DIR = orig_save_dir
+
+    def test_camera_normalization_classification_and_detection(self):
+        self.assertEqual(normalize_camera_input("0"), ("0", None))
+        self.assertEqual(normalize_camera_input("192.168.1.50", droidcam_wifi=True), ("http://192.168.1.50:4747/video", None))
+        self.assertEqual(normalize_camera_input("192.168.1.50:4747"), ("http://192.168.1.50:4747/video", None))
+        self.assertEqual(normalize_camera_input("http://10.0.0.5:4747", droidcam_wifi=True), ("http://10.0.0.5:4747/video", None))
+        self.assertEqual(normalize_camera_input("rtsp://cam.local/live"), ("rtsp://cam.local/live", None))
+        bad_url, bad_err = normalize_camera_input("file:///etc/passwd")
+        self.assertEqual(bad_url, "")
+        self.assertIn("Unsupported URL scheme", bad_err)
+        empty_dc, empty_err = normalize_camera_input("", droidcam_wifi=True)
+        self.assertEqual(empty_dc, "")
+        self.assertIn("phone IP", empty_err)
+
+        self.assertEqual(classify_camera_source("0", "Integrated Camera"), "Built-in / USB Webcam")
+        self.assertEqual(classify_camera_source("1", "[1] DroidCam Source 2"), "DroidCam (USB / Client)")
+        self.assertEqual(classify_camera_source("http://192.168.1.50:4747/video"), "DroidCam Wi-Fi")
+        self.assertEqual(classify_camera_source("rtsp://cam.local/stream"), "Network IP Stream")
+
+        class _ActiveStub:
+            is_live, is_file, source_str, width, height = True, False, "0", 1280, 720
+            _lock = __import__("threading").Lock()
+            _latest_frame = np.zeros((720, 1280, 3), dtype=np.uint8)
+
+        probed = []
+        def _probe(idx):
+            probed.append(idx)
+            return (1280, 720) if idx in (0, 2) else None
+
+        found = detect_available_cameras(3, active_cam=_ActiveStub(), probe_fn=_probe, friendly_names=["Integrated Webcam", "DroidCam Source 2"])
+        self.assertNotIn(0, probed)  # Must never reopen currently active camera index
+        self.assertEqual([c["source"] for c in found], ["0", "2"])
+        self.assertEqual(found[0]["kind"], "Built-in / USB Webcam")
+        self.assertEqual(found[1]["kind"], "DroidCam (USB / Client)")
+
+    def test_settings_camera_switch_across_all_four_modes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            vid1 = os.path.join(tmp, "cam1.avi")
+            vid2 = os.path.join(tmp, "cam2.avi")
+            cfg_path = os.path.join(tmp, "cal.json")
+            _make_test_video(vid1, frames=6)
+            # Distinct blue-tinted video for second camera source
+            w = cv2.VideoWriter(vid2, cv2.VideoWriter_fourcc(*"MJPG"), 15.0, (640, 480))
+            for _ in range(6):
+                img = np.zeros((480, 640, 3), dtype=np.uint8)
+                img[:, :] = (210, 40, 20)
+                w.write(img)
+            w.release()
+
+            app = StudioApp(camera_source=vid1, headless=True, calibration_path=cfg_path)
+            app.start()
+            app.refresh_detected_cameras(
+                probe_fn=lambda i: (640, 480) if i in (0, 1) else None,
+                friendly_names=["Built-in HD Webcam", "DroidCam Source 2"],
+            )
+            self.assertEqual(len(app.detected_cameras), 2)
+
+            # Switch camera via Settings connect_camera + confirm persistence across calibration reset & restart
+            app.step(key=ord("s"))
+            self.assertEqual(app.screen, MODE_SETTINGS)
+            self.assertTrue(app.connect_camera(vid2, "Second Camera"))
+            self.assertEqual(app.cfg["camera_source"], vid2)
+            app.reset_calibration()
+            self.assertEqual(app.cfg["camera_source"], vid2)
+            app.step(key=27)
+            self.assertEqual(app.screen, MODE_MENU)
+
+            # Verify all 4 modes run cleanly on the newly switched camera source
+            for mode_key, mode_id in ((ord("1"), MODE_GLOBE), (ord("2"), MODE_DRAW), (ord("3"), MODE_PUZZLE)):
+                app.step(key=mode_key)
+                self.assertEqual(app.screen, mode_id)
+                out = app.step()
+                self.assertEqual(out.shape, (WIN_H, WIN_W, 3))
+                app.step(key=ord("m"))
+                self.assertEqual(app.screen, MODE_MENU)
+
+            app.step(key=ord("4"))
+            self.assertEqual(app.screen, MODE_XRAY)
+            xray = app.modes[MODE_XRAY]
+            base = f"http://127.0.0.1:{xray.bridge.port}"
+            with urllib.request.urlopen(f"{base}/frame.jpg?after=0", timeout=5) as r:
+                arr = cv2.imdecode(np.frombuffer(r.read(), np.uint8), cv2.IMREAD_COLOR)
+                self.assertIsNotNone(arr)
+                self.assertGreater(int(arr[:, :, 0].mean()), int(arr[:, :, 2].mean()))  # Blue-tinted cam2 frame
+            with urllib.request.urlopen(f"{base}/api/status", timeout=5) as r:
+                st = json.loads(r.read().decode("utf-8"))
+                self.assertEqual(st["camera_kind"], "Video File")
+            app.step(key=ord("m"))
+            app.shutdown()
+
+            # Restarting without CLI --camera restores persisted camera source
+            app2 = StudioApp(headless=True, calibration_path=cfg_path)
+            app2.start()
+            self.assertEqual(app2.camera.source_str, vid2)
+            self.assertTrue(app2.camera.is_live)
+            app2.shutdown()
 
 
 if __name__ == "__main__":

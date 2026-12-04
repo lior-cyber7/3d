@@ -1,8 +1,9 @@
 """Shared camera, MediaPipe hand tracking, One-Euro smoothing, calibration, and gestures."""
 
 from dataclasses import dataclass, field
-import json, math, os, sys, threading, time
-from typing import Any, Dict, List, Optional, Tuple, Union
+import json, math, os, re, subprocess, sys, threading, time
+from typing import Any, Callable, Dict, List, Optional, Tuple, Union
+from urllib.parse import urlparse
 import cv2, mediapipe as mp, numpy as np
 from mediapipe.tasks import python as mp_python
 from mediapipe.tasks.python import vision as mp_vision
@@ -28,6 +29,7 @@ DEFAULT_CALIBRATION: Dict[str, Any] = {
     "track_w": 640, "track_h": 480,
     "gesture_pause": True, "gesture_thumbs": True, "gesture_peace": True,
     "thumbs_phrase": "Great! Action confirmed!",
+    "camera_source": "", "last_droidcam_url": "",
 }
 _NUM_BOUNDS = {
     "sensitivity": (0.70, 1.60, 2), "usable_area": (0.60, 1.00, 2),
@@ -45,6 +47,8 @@ def clamp_calibration(raw: Dict[str, Any]) -> Dict[str, Any]:
     for k in ("fx_enabled", "ar_hud_enabled", "gesture_pause", "gesture_thumbs", "gesture_peace"):
         cfg[k] = bool(cfg[k])
     cfg["thumbs_phrase"] = str(cfg.get("thumbs_phrase") or DEFAULT_CALIBRATION["thumbs_phrase"])[:48]
+    cfg["camera_source"] = str(cfg.get("camera_source") or "")[:120]
+    cfg["last_droidcam_url"] = str(cfg.get("last_droidcam_url") or "")[:120]
     return cfg
 
 
@@ -68,6 +72,100 @@ def save_calibration(cfg: Dict[str, Any], path: str = CALIBRATION_PATH) -> bool:
 def parse_camera_source(raw: str) -> Union[int, str]:
     text = (raw or "").strip()
     return 0 if not text else (int(text) if text.isdigit() else text)
+
+
+def normalize_camera_input(raw: str, droidcam_wifi: bool = False) -> Tuple[str, Optional[str]]:
+    """Normalize local index, DroidCam Wi-Fi IP/URL, or stream URL; return (normalized, error)."""
+    text = (raw or "").strip()
+    if not text:
+        return ("", "Enter a phone IP / DroidCam URL (e.g. 192.168.1.50:4747)") if droidcam_wifi else ("0", None)
+    if text.isdigit():
+        return text, None
+    if os.path.isfile(text):
+        return text, None
+    if "://" in text:
+        u = urlparse(text)
+        if u.scheme.lower() not in ("http", "https", "rtsp"):
+            return "", f"Unsupported URL scheme '{u.scheme}'. Use http://, https://, or rtsp://."
+        if droidcam_wifi and u.scheme.lower() in ("http", "https") and u.path in ("", "/"):
+            netloc = u.netloc if u.port else f"{u.hostname}:4747"
+            return f"{u.scheme.lower()}://{netloc}/video", None
+        return text, None
+    if re.match(r"^[A-Za-z0-9.\-]+(:\d{1,5})?(/.*)?$", text) and (droidcam_wifi or ":" in text or text.count(".") == 3):
+        host_port, _, rest = text.partition("/")
+        host, has_port, port = host_port.partition(":")
+        port_s = f":{port}" if has_port else (":4747" if droidcam_wifi else "")
+        path_s = f"/{rest}" if rest else ("/video" if (droidcam_wifi or ":4747" in port_s) else "")
+        return f"http://{host}{port_s}{path_s}", None
+    return text, None
+
+
+def classify_camera_source(raw: str, friendly_label: str = "") -> str:
+    text = (raw or "").strip()
+    if os.path.isfile(text): return "Video File"
+    if "://" in text:
+        low = text.lower()
+        return "DroidCam Wi-Fi" if (":4747" in low or "mjpegfeed" in low or "droidcam" in low) else "Network IP Stream"
+    if "droidcam" in friendly_label.lower(): return "DroidCam (USB / Client)"
+    return "Built-in / USB Webcam"
+
+
+def _list_friendly_camera_names() -> List[str]:
+    try:
+        if sys.platform.startswith("win"):
+            cmd = ["powershell", "-NoProfile", "-Command",
+                   "Get-CimInstance Win32_PnPEntity | Where-Object {$_.PNPClass -in 'Camera','Image'} | Select-Object -ExpandProperty Name"]
+            out = subprocess.check_output(cmd, timeout=1.5, stderr=subprocess.DEVNULL, text=True)
+            return [ln.strip() for ln in out.splitlines() if ln.strip()]
+        if sys.platform.startswith("linux") and os.path.isdir("/sys/class/video4linux"):
+            names = []
+            for dev in sorted(os.listdir("/sys/class/video4linux")):
+                p = os.path.join("/sys/class/video4linux", dev, "name")
+                if os.path.isfile(p):
+                    with open(p, "r", encoding="utf-8", errors="ignore") as f:
+                        names.append(f.read().strip())
+            return names
+    except Exception:
+        pass
+    return []
+
+
+def detect_available_cameras(max_index: int = 5, active_cam: Optional["CameraSource"] = None,
+                             probe_fn: Optional[Callable[[int], Optional[Tuple[int, int]]]] = None,
+                             friendly_names: Optional[List[str]] = None) -> List[Dict[str, Any]]:
+    """Detect local/USB/DroidCam-Client webcam indices without breaking an active stream."""
+    names = _list_friendly_camera_names() if friendly_names is None else friendly_names
+    active_idx = None
+    if active_cam is not None and active_cam.is_live and not active_cam.is_file:
+        p = parse_camera_source(active_cam.source_str)
+        if isinstance(p, int): active_idx = p
+
+    def _default_probe(idx: int) -> Optional[Tuple[int, int]]:
+        cap = cv2.VideoCapture(idx, cv2.CAP_DSHOW) if sys.platform.startswith("win") else cv2.VideoCapture(idx)
+        try:
+            if not cap.isOpened(): return None
+            ok, frm = cap.read()
+            if not ok or frm is None or frm.size == 0: return None
+            return int(frm.shape[1]), int(frm.shape[0])
+        finally:
+            cap.release()
+
+    probe = probe_fn or _default_probe
+    found: List[Dict[str, Any]] = []
+    for idx in range(max(0, int(max_index)) + 1):
+        dims: Optional[Tuple[int, int]] = None
+        if idx == active_idx and active_cam is not None:
+            with active_cam._lock:
+                lf = active_cam._latest_frame
+                dims = (int(lf.shape[1]), int(lf.shape[0])) if lf is not None else (active_cam.width, active_cam.height)
+        else:
+            dims = probe(idx)
+        if dims is not None:
+            hint = names[len(found)] if len(found) < len(names) else ("Default Built-in / USB" if idx == 0 else "USB / Virtual Cam")
+            label = f"[{idx}] {hint}"
+            found.append({"index": idx, "source": str(idx), "label": label,
+                          "kind": classify_camera_source(str(idx), hint), "res": f"{dims[0]}x{dims[1]}"})
+    return found
 
 
 class _OneEuro2D:
@@ -108,6 +206,7 @@ class CameraSource:
 
     def __init__(self, source: str = "0", width: int = WIN_W, height: int = WIN_H):
         self.source_str = str(source).strip() or "0"
+        self.source_kind = classify_camera_source(self.source_str)
         self.width, self.height = width, height
         self.cap: Optional[cv2.VideoCapture] = None
         self.last_error, self.is_live, self.is_file = "", False, False
@@ -120,24 +219,40 @@ class CameraSource:
         self._frame_seq: int = 0
         self._cam_stamps: List[float] = []
 
-    def open(self, source: Optional[str] = None) -> bool:
+    def _open_capture(self, parsed: Union[int, str]) -> Optional[cv2.VideoCapture]:
+        if isinstance(parsed, int) and sys.platform.startswith("win"):
+            for backend in (cv2.CAP_DSHOW, cv2.CAP_ANY):
+                cand = cv2.VideoCapture(parsed, backend)
+                if cand.isOpened(): return cand
+                cand.release()
+            return None
+        if isinstance(parsed, str) and not self.is_file and hasattr(cv2, "CAP_PROP_OPEN_TIMEOUT_MS"):
+            try:
+                cand = cv2.VideoCapture(parsed, cv2.CAP_FFMPEG, [cv2.CAP_PROP_OPEN_TIMEOUT_MS, 4000, cv2.CAP_PROP_READ_TIMEOUT_MS, 4000])
+                if cand.isOpened(): return cand
+                cand.release()
+            except Exception:
+                pass
+        cand = cv2.VideoCapture(parsed)
+        if cand.isOpened(): return cand
+        cand.release()
+        return None
+
+    def open(self, source: Optional[str] = None, friendly_label: str = "") -> bool:
         if source is not None:
             self.source_str = str(source).strip() or "0"
         self.release()
         self.last_error = ""
+        if "://" in self.source_str and urlparse(self.source_str).scheme.lower() not in ("http", "https", "rtsp"):
+            self.last_error = "Unsupported stream URL scheme. Use http://, https://, or rtsp://."; return False
         parsed = parse_camera_source(self.source_str)
         self.is_file = isinstance(parsed, str) and os.path.isfile(parsed)
-        cap = None
-        if isinstance(parsed, int) and sys.platform.startswith("win"):
-            for backend in (cv2.CAP_DSHOW, cv2.CAP_ANY):
-                cand = cv2.VideoCapture(parsed, backend)
-                if cand.isOpened():
-                    cap = cand; break
-                cand.release()
-        else:
-            cand = cv2.VideoCapture(parsed)
-            if cand.isOpened(): cap = cand
-            else: cand.release()
+        self.source_kind = classify_camera_source(self.source_str, friendly_label)
+        cap = self._open_capture(parsed)
+        if (cap is None or not cap.isOpened()) and isinstance(parsed, str) and not self.is_file and parsed.lower().endswith(":4747/video"):
+            alt = parsed[:-6] + "/mjpegfeed"
+            cap = self._open_capture(alt)
+            if cap is not None and cap.isOpened(): self.source_str = alt
         if cap is None or not cap.isOpened():
             self.last_error = f"Could not open camera '{self.source_str}'. Enter index (0, 1) or full stream URL."
             return False
