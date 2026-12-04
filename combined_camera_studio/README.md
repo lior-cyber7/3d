@@ -15,12 +15,12 @@ combined_camera_studio/
 │   ├── globe.py                   # Mode 1: Textured 3D Globe & 2-hand/1-hand gesture physics (3d-globe)
 │   ├── air_drawing.py             # Mode 2: Neon mid-air drawing canvas + PNG export
 │   ├── selfie_puzzle.py           # Mode 3: 3x3 webcam selfie tile puzzle + live PIP
-│   ├── xray_mirror.py             # Mode 4: Local 127.0.0.1 HTTP/1.1 camera bridge + WebView2/browser host
-│   └── xray_mirror_web/           # Three.js + BodyParts3D shaders UI & locally bundled vendor/ JS/WASM
+│   ├── xray_mirror.py             # Mode 4: Native Python/OpenCV/NumPy 3D X-Ray Mirror (Face + 2-Hand rig)
 ├── assets/
 │   ├── earth.jpg                  # Earth texture (from 3d-globe / Three.js examples)
 │   ├── face_landmarker.task       # Bundled MediaPipe Face Landmarker model
-│   └── hand_landmarker.task       # Bundled MediaPipe Hand Landmarker model
+│   ├── hand_landmarker.task       # Bundled MediaPipe Hand Landmarker model
+│   └── xray_meshes.npz            # Packed BodyParts3D 3D anatomical meshes & landmarks metadata
 ├── tests/
 │   └── test_studio.py             # Automated unit & integration tests
 ├── backup_originals/              # Unmodified copies of all 4 integrated source repos
@@ -33,7 +33,7 @@ combined_camera_studio/
 
 ## Setup (Windows PowerShell)
 
-Recommended: **Python 3.11** (or 3.10) on Windows 10/11 (with Edge WebView2 Runtime for native Mode 4 windowing; falls back to the system browser automatically if `pywebview`/WebView2 is unavailable).
+Recommended: **Python 3.11** (or 3.10) on Windows 10/11. All four modes run natively inside the single OpenCV application window with no browser, WebView2, or local HTTP server dependencies.
 
 ```powershell
 Expand-Archive -Path .\combined_camera_studio.zip -DestinationPath .\
@@ -63,21 +63,20 @@ python main.py --camera "http://<phone-ip>:4747/video"
 
 ## Modes & Controls
 
-| Mode | Tracking & Gestures | Controls / Window Architecture |
+| Mode | Tracking & Gestures | Controls / Architecture |
 | --- | --- | --- |
 | **1. 3D Globe (`1`)** | 2 hands pinch to move & resize; join & pull apart after `Summon [C]` to spawn; 1 pinch + 2 fingers up to spin; 1-hand pinch-drag rotates | Mouse drag rotates; Wheel / `+` `-` resize; `Space` freeze; `C` hide for summon; `R` reset |
 | **2. Air Drawing (`2`)** | Index finger extended draws; Closed fist stops; Pinch HUD buttons & swatches | Mouse drag draws/erases; `1`–`8` colors; `E` eraser; `+`/`-` size; `[`/`]` glow; `U` undo; `C` clear; `S` save PNG |
 | **3. Selfie Puzzle (`3`)** | Pinch-drag capture region, pinch inside to snap; Pinch-drag tiles to swap | Mouse drag crop & tile swap; `F` quick selfie; `P` preview; `R` restart; `N` new selfie |
-| **4. X-Ray Mirror (`4`)** | 1-face 468 landmarks (`jawOpen` + head pose pinning) + 2-hand 3D bone rig + fingertip X-ray lens | Streams shared `CameraSource` over `127.0.0.1` HTTP/1.1 Keep-Alive to WebView2 (`pywebview`) or browser fallback. Preserves X-ray/Solid shaders, layers, labels, mixed-reality veil/cut, fit sliders & `#demo`; click `Back to Menu` or press `M` to release bridge cleanly |
+| **4. X-Ray Mirror (`4`)** | 1-face 478 landmarks (`jawOpen` + 13-landmark head pose pinning) + shared 2-hand 3D bone rig + fingertip X-ray lens | 100% native Python (`OpenCV` + `NumPy` + `MediaPipe`) inside the main Studio window. Toggle Skull, Brain, Muscles, Eyes, Head Outline, Hand Bones, Labels (`L`), X-Ray vs Solid shaders (`X`), Reveal modes (`Whole`/`Left`/`Right`/`Top`/`Bottom`/`Lens`), Fit sliders, Demo (`D`), Pause (`Space`), HUD (`U`), and Menu (`M`/`Esc`) |
 
 Global shortcuts: `K` Calibrate · `S` Camera Settings · `A` AR Hand HUD · `V` Fingertip FX · `H` Help · `M` / `Esc` Main Menu · `Q` Quit.
 
 ---
 
-## Offline vs. Internet Dependencies (X-Ray Mirror Mode 4)
+## Offline Execution (100% Local)
 
-- **100% Bundled Offline**: `three.module.js` (r160), `vision_bundle.mjs` (`@mediapipe/tasks-vision@0.10.14`), `wasm/vision_wasm_internal.{js,wasm}`, `assets/face_landmarker.task`, `assets/hand_landmarker.task`, and all embedded BodyParts3D anatomical meshes inside `modes/xray_mirror_web/index.html`.
-- **Internet Fallback Only**: External CDN URLs (`cdn.jsdelivr.net`, `storage.googleapis.com`) are only contacted if local `vendor/` or `assets/*.task` files are removed, or if an older CPU without WASM SIMD requires MediaPipe's non-SIMD WASM fallback.
+Everything required by all four modes — `assets/earth.jpg`, `assets/face_landmarker.task`, `assets/hand_landmarker.task`, and `assets/xray_meshes.npz` (BodyParts3D meshes) — is bundled locally inside `combined_camera_studio/`. After installing `requirements.txt` (`opencv-python`, `mediapipe`, `numpy`), no internet connection, browser, or WebView runtime is required at runtime.
 
 ---
 
@@ -87,7 +86,7 @@ Global shortcuts: `K` Calibrate · `S` Camera Settings · `A` AR Hand HUD · `V`
 python -m unittest discover -s tests -v
 ```
 
-*(Note: Live physical Windows Built-in webcam capture, DroidCam USB / Wi-Fi smartphone streaming, and Edge `pywebview`/WebView2 rendering have not yet been verified on physical Windows hardware; automated verification (`12/12` tests) runs headless on Linux using synthetic video, mocked camera probes, local HTTP bridge tests, and headless Chromium WebGL checks.)*
+*(Note: Live physical Windows Built-in webcam capture and DroidCam USB / Wi-Fi smartphone streaming have not yet been verified on physical Windows hardware; automated verification (`12/12` tests) runs headless on Linux using synthetic 1280×720 video, mocked camera probes, MediaPipe synthetic-face/hand checks, and pixel-output render tests.)*
 
 ---
 

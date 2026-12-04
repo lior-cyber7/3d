@@ -73,9 +73,9 @@ Combined Camera Studio integrates **3D Globe**, **Gesture-Canvas**, **selfie-puz
 - **Anatomical Dataset Attribution (Preserved)**:
   Anatomy models: BodyParts3D, © The Database Center for Life Science, licensed under **CC Attribution-Share Alike 2.1 Japan** (CC BY-SA 2.1 JP). Models were simplified and re-aligned.
 
-- **Bundled Web Libraries**:
-  - `three@0.160.0` (`modes/xray_mirror_web/vendor/three.module.js`) — MIT License
-  - `@mediapipe/tasks-vision@0.10.14` (`modes/xray_mirror_web/vendor/vision_bundle.mjs`, `wasm/`, and `.task` models) — Apache License 2.0
+- **Bundled Native Assets**:
+  - `assets/xray_meshes.npz` — Pre-packed BodyParts3D anatomical mesh vertices, normals, triangles, and metadata extracted for native Python NumPy/OpenCV 3D rendering (no Three.js or browser runtime required).
+  - `assets/face_landmarker.task` & `assets/hand_landmarker.task` — Official MediaPipe Task models (Apache License 2.0) executed natively via Python `mediapipe`.
 
 ---
 

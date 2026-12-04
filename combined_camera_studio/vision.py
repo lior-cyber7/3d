@@ -444,6 +444,7 @@ class HandData:
     pose: str = "NONE"
     action_gesture: Optional[str] = None
     hands_by_label: Dict[str, np.ndarray] = field(default_factory=dict)
+    hands_list: List[Tuple[str, np.ndarray]] = field(default_factory=list)
 
 
 class HandTracker:
@@ -545,12 +546,15 @@ class HandTracker:
         palm_px = math.hypot(pts[17][0] - pts[0][0], pts[17][1] - pts[0][1]) + 1.0
         pose = classify_hand_pose(pts, palm_px, is_pinch)
         hands_map: Dict[str, np.ndarray] = {}
+        hands_all: List[Tuple[str, np.ndarray]] = []
         handed = getattr(result, "handedness", None) or []
         for idx_h, h_lm in enumerate(result.hand_landmarks):
             lbl = handed[idx_h][0].category_name if idx_h < len(handed) and handed[idx_h] else f"Hand{idx_h}"
+            arr = np.array([(p.x, p.y, p.z) for p in h_lm], dtype=np.float32)
+            hands_all.append((lbl, arr))
             if lbl not in hands_map:
-                hands_map[lbl] = np.array([(p.x, p.y, p.z) for p in h_lm], dtype=np.float32)
-        return HandData(True, lm, pts, tip, p_ctr, pinch_norm, pinch_px, is_pinch, pinch_started, open_hand, draw_gesture, pose, self.gesture_debouncer.update(pose), hands_map)
+                hands_map[lbl] = arr
+        return HandData(True, lm, pts, tip, p_ctr, pinch_norm, pinch_px, is_pinch, pinch_started, open_hand, draw_gesture, pose, self.gesture_debouncer.update(pose), hands_map, hands_all)
 
     @staticmethod
     def draw_skeleton(frame: np.ndarray, hand: HandData, bone_color=(255, 220, 40), dot_color=(245, 245, 255)):

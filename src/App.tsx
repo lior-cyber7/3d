@@ -72,16 +72,16 @@ const MODES: ModeSpec[] = [
     title: 'X-Ray Mirror',
     origin: 'Hashem-Al-Ghaili/xray-mirror (MIT) & BodyParts3D (CC BY-SA 2.1 JP)',
     summary:
-      'Real-time 3D skull, jaw, brain, muscles, eyes, and 2-hand bone rig aligned to your live camera inside pywebview (Edge WebView2) or browser fallback via the shared 127.0.0.1 HTTP/1.1 camera bridge.',
+      '100% native Python (OpenCV + NumPy + MediaPipe) 3D skull, jaw, brain, muscles, eyes, and articulated 2-hand bone rig rendered inside the main Studio window with zero browser, WebView2, or local server dependencies.',
     gestures: [
-      'Face Landmarker (468 points + jawOpen blendshape): tracks head turn, nod, tilt & jaw opening live',
-      'Two-hand Landmarker: renders articulated 3D palm & finger bones with hand veil masking',
-      'Fingertip X-Ray Lens mode: circular live lens reveal follows your index fingertip (or mouse cursor)',
+      'Face Landmarker (478 points + jawOpen blendshape): tracks head turn, nod, tilt & articulated mandible hinge live',
+      'Shared Two-Hand Tracker: renders batched 3D palm & finger bones with hand dark-veil masking',
+      'Fingertip X-Ray Lens mode: circular live lens reveal tracks your index fingertip (or mouse cursor)',
     ],
     fallback: [
-      'Toggle Skull/Brain/Muscles/Eyes/Outline/Hands layers, Labels, X-Ray vs Solid shaders, & Fit sliders',
-      'Works offline with bundled Three.js r160 + MediaPipe WASM/models (CDN fallback only if deleted/non-SIMD)',
-      'Back to Menu button, closing WebView window, or pressing M releases the local bridge cleanly',
+      'Toggle Skull/Brain/Muscles/Eyes/Outline/Hands layers, Callout Labels (L), X-Ray Fresnel vs Solid look (X), Reveal cuts (T/B), Demo (D) & Fit sliders',
+      'Runs completely offline using bundled assets/xray_meshes.npz + MediaPipe .task models',
+      'Pinch HUD toggles, toggle panel with U/Tab, Pause with Space/Open Palm, or press M / Esc for Menu',
     ],
   },
 ];
@@ -96,7 +96,9 @@ python main.py`;
 const LINE_COUNTS = [
   { project: 'Originals combined total (before integration)', physical: '3,248', code: '2,450' },
   { project: 'combined_camera_studio v4 (3 modes: Globe, Drawing, Puzzle)', physical: '1,740', code: '1,490' },
-  { project: 'combined_camera_studio v5 (+ X-Ray Mirror + Camera Switcher)', physical: '2,207', code: '1,913', strong: true },
+  { project: 'combined_camera_studio v5 (Web/Bridge X-Ray Mirror, pre-refactor)', physical: '2,207', code: '1,913' },
+  { project: 'combined_camera_studio v6 (100% Native Python X-Ray Mirror, prod)', physical: '2,586', code: '2,271', strong: true },
+  { project: 'Automated tests (tests/test_studio.py, excluded from prod)', physical: '496', code: '426' },
 ];
 
 const BENCHMARKS = [
@@ -104,7 +106,7 @@ const BENCHMARKS = [
   { screen: '3D_GLOBE (2-hand mode)', before: '20.81 FPS / 15.90 ms', after: '35.39 FPS / 13.81 ms', note: 'Tracked 2-hand mode' },
   { screen: 'AIR_DRAWING', before: '46.17 FPS / 15.32 ms', after: '53.22 FPS / 13.79 ms', note: 'Tracked stroke + glow LUT' },
   { screen: 'SELFIE_PUZZLE', before: '37.84 FPS / 14.16 ms', after: '56.53 FPS / 14.53 ms', note: 'Tracked tile board + PIP' },
-  { screen: 'XRAY_MIRROR (HTTP/1.1 bridge)', before: '—', after: '186.58 FPS / 1.53 ms enc', note: 'Cached seq JPEG + WebGL WebView' },
+  { screen: 'XRAY_MIRROR (Native OpenCV 3D)', before: 'HTTP bridge', after: '45.54 FPS / 21.96 ms', note: 'Face + 2-hand live loop; 22.61 FPS full Demo rig' },
 ];
 
 export default function App() {
@@ -180,7 +182,7 @@ export default function App() {
                 className="inline-flex items-center gap-2.5 rounded-lg bg-blue-700 px-5 py-3 text-sm font-semibold text-white hover:bg-blue-800 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 transition-colors whitespace-nowrap shrink-0"
               >
                 <Download className="h-4 w-4" aria-hidden="true" />
-                <span>Download combined_camera_studio.zip (16.2 MB)</span>
+                <span>Download combined_camera_studio.zip (11.7 MB)</span>
               </a>
               <a
                 href="#setup"
@@ -191,10 +193,9 @@ export default function App() {
               </a>
             </div>
             <p className="text-sm text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-4 py-3">
-              Verification notice: Automated unit tests, camera source detection/switching tests, HTTP bridge
-              benchmarks, and headless Chromium WebGL checks passed on Linux, while live Windows webcam capture,
-              DroidCam USB/Wi-Fi phone streaming, and Edge WebView2 windowing have not yet been verified on physical
-              Windows hardware.
+              Verification notice: Automated unit tests, camera source detection/switching tests, and native Python
+              Mode 4 synthetic-face/hand render checks passed on Linux, while live physical Windows webcam capture and
+              DroidCam USB/Wi-Fi smartphone streaming have not yet been verified on physical Windows hardware.
             </p>
           </div>
 
@@ -210,12 +211,12 @@ export default function App() {
                 <dd className="font-mono text-slate-900">vision.py, ui_helpers.py</dd>
               </div>
               <div className="flex justify-between py-2.5">
-                <dt className="text-slate-500">4 Modes + WebView Bridge</dt>
-                <dd className="font-mono text-slate-900">modes/*.py, xray_mirror_web/</dd>
+                <dt className="text-slate-500">4 Native Studio Modes</dt>
+                <dd className="font-mono text-slate-900">modes/*.py (Single Window)</dd>
               </div>
               <div className="flex justify-between py-2.5">
-                <dt className="text-slate-500">Offline Bundled Models</dt>
-                <dd className="font-mono text-slate-900">hand + face .task, Three.js, WASM</dd>
+                <dt className="text-slate-500">Offline Bundled Assets</dt>
+                <dd className="font-mono text-slate-900">xray_meshes.npz, hand + face .task</dd>
               </div>
               <div className="flex justify-between py-2.5">
                 <dt className="text-slate-500">Calibration, AR HUD &amp; FX</dt>
@@ -223,7 +224,7 @@ export default function App() {
               </div>
               <div className="flex justify-between py-2.5">
                 <dt className="text-slate-500">Python Runtime Dependencies</dt>
-                <dd className="font-mono text-slate-900">opencv, mediapipe, numpy, pywebview</dd>
+                <dd className="font-mono text-slate-900">opencv-python, mediapipe, numpy</dd>
               </div>
               <div className="flex justify-between py-2.5">
                 <dt className="text-slate-500">Originals &amp; Notices</dt>

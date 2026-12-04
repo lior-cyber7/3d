@@ -56,7 +56,7 @@ class StudioApp:
             (MODE_PUZZLE, Button(652, 205, 278, 345, ""), "Selfie Puzzle",
              "Pinch-drag a live selfie region, shuffle into 9 tiles, and solve by hand or mouse.", "Pinch & Drag Tiles", ACCENT_ORANGE),
             (MODE_XRAY, Button(954, 205, 278, 345, ""), "X-Ray Mirror",
-             "Three.js skull, brain, muscles & hand bones tracked live over shared camera bridge.", "Face + Hands (WebView)", ACCENT_PURPLE),
+             "Native 3D skull, brain, muscles & hand bones over live shared camera.", "Face + 2 Hands (Native)", ACCENT_PURPLE),
         ]
         self.btn_cal = Button(WIN_W - 445, 42, 138, 38, "Calibrate [K]")
         self.btn_settings = Button(WIN_W - 297, 42, 127, 38, "Settings [S]")
@@ -143,13 +143,13 @@ class StudioApp:
         if target in self.modes and target != self.screen:
             self.modes[target].reset()
             if target == MODE_XRAY:
-                self.modes[MODE_XRAY].activate(self.camera, lambda: self.flip, launch_ui=not self.headless)
+                self.modes[MODE_XRAY].activate()
         if target in (MODE_SETTINGS, MODE_CALIBRATE) and self.screen not in (MODE_SETTINGS, MODE_CALIBRATE):
             self.prev_screen = self.screen
         self.editing_camera, self.help_open, self.screen = (target == MODE_SETTINGS and self.camera_preset == "droidcam_wifi"), False, target
         if target == MODE_SETTINGS and not self.headless and not self.detected_cameras:
             self.scan_cameras_async()
-        self.tracker.set_num_hands(2 if target == MODE_GLOBE else 1)
+        self.tracker.set_num_hands(2 if target in (MODE_GLOBE, MODE_XRAY) else 1)
         self.tracker.debouncer.reset(); self.tracker.gesture_debouncer.reset()
 
     def _pointer(self, hand: HandData) -> Tuple[Optional[Tuple[int, int]], bool]:
@@ -187,7 +187,7 @@ class StudioApp:
             ("Thumbs-Up", "Show confirmation toast (when enabled)"),
             ("Open Palm", "Pause / Resume in active modes"),
             ("3D Globe (2 Hands)", "Both pinch: summon/move/resize | Pinch+2 fingers: spin"),
-            ("X-Ray Mirror [4]", "Face + 2-hand anatomy WebView (M or Back closes)"),
+            ("X-Ray Mirror [4]", "Native 3D anatomy & hands inside Studio (M returns)"),
             ("Keys: K / S / A / V / H", "Calibrate / Settings / AR HUD / FX / Help"),
             ("Keys: 1-4 / M / Esc", "Open Mode / Back to Menu / Quit on Menu"),
         ]):
@@ -425,24 +425,6 @@ class StudioApp:
 
     def step(self, frame_override: Optional[np.ndarray] = None, key: int = -1) -> np.ndarray:
         self.last_app_fps = self.fps.tick()
-        if self.screen == MODE_XRAY:
-            if key == ord("q"):
-                self.running = False; self.mouse.end_frame(); return _MENU_BG.copy()
-            mode = self.modes[MODE_XRAY]
-            if mode.exit_requested or key in (ord("m"), 27):
-                self.switch_mode(MODE_MENU); self.toasts.push("Returned from X-Ray Mirror")
-                self.mouse.end_frame(); return _MENU_BG.copy()
-            frame = _MENU_BG.copy()
-            mode.update_and_render(frame, HandData(), self.mouse, key)
-            self.btn_menu.draw(frame, hovered=self.btn_menu.contains(self.mouse.pos))
-            glass_panel(frame, 130, 16, 155, 36, alpha=0.68)
-            cv2.putText(frame, mode.name, (140, 40), FONT_SMALL, 0.48, ACCENT_PURPLE, 1, cv2.LINE_AA)
-            if mode.exit_requested or (self.mouse.just_released and self.btn_menu.contains(self.mouse.pos)):
-                self.switch_mode(MODE_MENU)
-                self.toasts.push("Returned from X-Ray Mirror")
-            self.toasts.draw(frame, start_y=72); self.mouse.end_frame()
-            return frame
-
         if frame_override is not None:
             frame = cv2.resize(frame_override, (WIN_W, WIN_H)) if frame_override.shape[:2] != (WIN_H, WIN_W) else frame_override.copy()
         else:

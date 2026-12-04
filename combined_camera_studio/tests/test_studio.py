@@ -1,12 +1,9 @@
 """Focused tests for Combined Camera Studio: debouncing, calibration, gestures, FX, modes, and shutdown."""
 
-import json
 import os
 import sys
 import tempfile
 import unittest
-import urllib.error
-import urllib.request
 
 import cv2
 import numpy as np
@@ -338,59 +335,49 @@ class TestStudioCore(unittest.TestCase):
                 app.step(key=ord("m"))
                 self.assertEqual(app.screen, MODE_MENU)
 
-                # 4. X-Ray Mirror bridge + mode exit
+                # 4. Native Python X-Ray Mirror (same window, 0 HTTP servers/browsers, face+hand tracking)
+                self.assertNotIn("http.server", sys.modules)
+                self.assertNotIn("webbrowser", sys.modules)
+                self.assertNotIn("webview", sys.modules)
                 app.step(key=ord("4"))
                 self.assertEqual(app.screen, MODE_XRAY)
+                self.assertEqual(app.tracker.num_hands, 2)
                 xray_mode = app.modes[MODE_XRAY]
-                self.assertIsNotNone(xray_mode.bridge)
-                port = xray_mode.bridge.port
-                base = f"http://127.0.0.1:{port}"
+                self.assertIsNotNone(xray_mode._face_det)
+                self.assertIn("cranium", xray_mode._meshes)
+                self.assertEqual(app.step().shape, (WIN_H, WIN_W, 3))
 
-                with urllib.request.urlopen(f"{base}/", timeout=5) as r:
-                    html = r.read().decode("utf-8")
-                    self.assertEqual(r.status, 200)
-                    self.assertIn('id="meshdata"', html)
-                    self.assertIn("BodyParts3D", html)
+                # Synthetic face transformation + 478 landmarks + jawOpen + 3D hand bones
+                face_lms = np.zeros((478, 3), dtype=np.float32)
+                face_lms[:, :2] = 0.5
+                for lid, xyz in xray_mode._meta["fit"].items():
+                    face_lms[int(lid)] = [0.5 + xyz[0] * 0.015, 0.5 - xyz[1] * 0.015, 0.0]
+                mat = np.eye(4, dtype=np.float32)
+                mat[:3, 3] = [0.0, 0.0, -45.0]
+                xray_mode._update_head(mat, face_lms, 0.85)
+                self.assertTrue(xray_mode.head_found)
+                self.assertGreater(xray_mode._jaw, 0.5)
 
-                with urllib.request.urlopen(f"{base}/vendor/three.module.js", timeout=5) as r:
-                    self.assertEqual(r.status, 200)
-                    self.assertGreater(len(r.read()), 100000)
+                app.step(key=ord("d"))  # Demo pose (skull + jaw + 3D hand bones)
+                self.assertTrue(xray_mode.demo_mode)
+                frame_xr = app.step()
+                app.step(key=ord("x"))  # Solid look
+                self.assertEqual(xray_mode.style, "solid")
+                frame_sol = app.step()
+                self.assertFalse(np.array_equal(frame_xr, frame_sol))
+                app.step(key=ord("l"))  # Labels
+                app.step(key=ord("t"))  # Tracking telemetry
+                app.step(key=ord("r"))  # Cycle reveal: left
+                self.assertEqual(xray_mode.reveal, "left")
+                app.step(key=ord("u"))  # Collapse right panel
+                self.assertFalse(xray_mode.panel_open)
+                frame_clean = app.step()
+                self.assertEqual(frame_clean.shape, (WIN_H, WIN_W, 3))
 
-                with urllib.request.urlopen(f"{base}/assets/face_landmarker.task", timeout=5) as r:
-                    self.assertEqual(r.status, 200)
-                    self.assertGreater(len(r.read()), 1000000)
-
-                with self.assertRaises(urllib.error.HTTPError) as ctx:
-                    urllib.request.urlopen(f"{base}/vendor/..%2F..%2Fmain.py", timeout=5)
-                self.assertEqual(ctx.exception.code, 404)
-
-                with urllib.request.urlopen(f"{base}/frame.jpg?after=0", timeout=5) as r:
-                    self.assertEqual(r.status, 200)
-                    seq1 = int(r.headers["X-Frame-Seq"])
-                    self.assertGreaterEqual(seq1, 1)
-                    jpg = r.read()
-                    arr = cv2.imdecode(np.frombuffer(jpg, np.uint8), cv2.IMREAD_COLOR)
-                    self.assertIsNotNone(arr)
-                    self.assertEqual(arr.shape[:2], (480, 640))
-
-                with urllib.request.urlopen(f"{base}/frame.jpg?after={seq1}", timeout=5) as r2:
-                    self.assertEqual(r2.status, 200)
-                    seq2 = int(r2.headers["X-Frame-Seq"])
-                    self.assertGreater(seq2, seq1)
-
-                with urllib.request.urlopen(f"{base}/api/status", timeout=5) as r:
-                    st = json.loads(r.read().decode("utf-8"))
-                    self.assertTrue(st["camera_live"])
-                    self.assertEqual(st["frames_served"], 2)
-
-                app.step()
-                req = urllib.request.Request(f"{base}/api/close", method="POST", data=b"{}")
-                with urllib.request.urlopen(req, timeout=5) as r:
-                    self.assertEqual(r.status, 200)
-                self.assertTrue(xray_mode.exit_requested)
-                app.step()
+                app.step(key=ord("m"))
                 self.assertEqual(app.screen, MODE_MENU)
-                self.assertIsNone(xray_mode.bridge)
+                self.assertIsNone(xray_mode._face_det)
+                self.assertEqual(app.tracker.num_hands, 1)
 
                 # Settings & clean exit
                 app.step(key=ord("s"))
@@ -483,15 +470,18 @@ class TestStudioCore(unittest.TestCase):
             app.step(key=ord("4"))
             self.assertEqual(app.screen, MODE_XRAY)
             xray = app.modes[MODE_XRAY]
-            base = f"http://127.0.0.1:{xray.bridge.port}"
-            with urllib.request.urlopen(f"{base}/frame.jpg?after=0", timeout=5) as r:
-                arr = cv2.imdecode(np.frombuffer(r.read(), np.uint8), cv2.IMREAD_COLOR)
-                self.assertIsNotNone(arr)
-                self.assertGreater(int(arr[:, :, 0].mean()), int(arr[:, :, 2].mean()))  # Blue-tinted cam2 frame
-            with urllib.request.urlopen(f"{base}/api/status", timeout=5) as r:
-                st = json.loads(r.read().decode("utf-8"))
-                self.assertEqual(st["camera_kind"], "Video File")
+            xray.reveal = "whole"
+            xray.demo_mode = False
+            hand_pts = np.column_stack([np.linspace(0.2, 0.4, 21), np.linspace(0.3, 0.7, 21), np.zeros(21)]).astype(np.float32)
+            out_xr = xray.update_and_render(
+                np.full((WIN_H, WIN_W, 3), (200, 40, 20), dtype=np.uint8),
+                HandData(detected=True, hands_by_label={"Right": hand_pts}, hands_list=[("Right", hand_pts)]),
+                app.mouse, -1,
+            )
+            self.assertEqual(out_xr.shape, (WIN_H, WIN_W, 3))
+            self.assertGreater(int(out_xr[:, :, 0].mean()), int(out_xr[:, :, 2].mean()))  # Blue-tinted cam2 feed preserved
             app.step(key=ord("m"))
+            self.assertIsNone(xray._face_det)
             app.shutdown()
 
             # Restarting without CLI --camera restores persisted camera source
