@@ -1,9 +1,12 @@
 """Focused tests for Combined Camera Studio: debouncing, calibration, gestures, FX, modes, and shutdown."""
 
+import json
 import os
 import sys
 import tempfile
 import unittest
+import urllib.error
+import urllib.request
 
 import cv2
 import numpy as np
@@ -12,7 +15,7 @@ STUDIO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if STUDIO_ROOT not in sys.path:
     sys.path.insert(0, STUDIO_ROOT)
 
-from main import MODE_CALIBRATE, MODE_DRAW, MODE_GLOBE, MODE_MENU, MODE_PUZZLE, MODE_SETTINGS, StudioApp
+from main import MODE_CALIBRATE, MODE_DRAW, MODE_GLOBE, MODE_MENU, MODE_PUZZLE, MODE_SETTINGS, MODE_XRAY, StudioApp
 import modes.air_drawing as air_mod
 from modes.globe import Controls, Earth, compose, two_fingers_up
 from modes.selfie_puzzle import BOARD_X, BOARD_Y, PIECE_PX, Puzzle, TILE_GAP
@@ -333,6 +336,60 @@ class TestStudioCore(unittest.TestCase):
                 self.assertTrue(puz_mode.show_preview)
                 app.step(key=ord("m"))
                 self.assertEqual(app.screen, MODE_MENU)
+
+                # 4. X-Ray Mirror bridge + mode exit
+                app.step(key=ord("4"))
+                self.assertEqual(app.screen, MODE_XRAY)
+                xray_mode = app.modes[MODE_XRAY]
+                self.assertIsNotNone(xray_mode.bridge)
+                port = xray_mode.bridge.port
+                base = f"http://127.0.0.1:{port}"
+
+                with urllib.request.urlopen(f"{base}/", timeout=5) as r:
+                    html = r.read().decode("utf-8")
+                    self.assertEqual(r.status, 200)
+                    self.assertIn('id="meshdata"', html)
+                    self.assertIn("BodyParts3D", html)
+
+                with urllib.request.urlopen(f"{base}/vendor/three.module.js", timeout=5) as r:
+                    self.assertEqual(r.status, 200)
+                    self.assertGreater(len(r.read()), 100000)
+
+                with urllib.request.urlopen(f"{base}/assets/face_landmarker.task", timeout=5) as r:
+                    self.assertEqual(r.status, 200)
+                    self.assertGreater(len(r.read()), 1000000)
+
+                with self.assertRaises(urllib.error.HTTPError) as ctx:
+                    urllib.request.urlopen(f"{base}/vendor/..%2F..%2Fmain.py", timeout=5)
+                self.assertEqual(ctx.exception.code, 404)
+
+                with urllib.request.urlopen(f"{base}/frame.jpg?after=0", timeout=5) as r:
+                    self.assertEqual(r.status, 200)
+                    seq1 = int(r.headers["X-Frame-Seq"])
+                    self.assertGreaterEqual(seq1, 1)
+                    jpg = r.read()
+                    arr = cv2.imdecode(np.frombuffer(jpg, np.uint8), cv2.IMREAD_COLOR)
+                    self.assertIsNotNone(arr)
+                    self.assertEqual(arr.shape[:2], (480, 640))
+
+                with urllib.request.urlopen(f"{base}/frame.jpg?after={seq1}", timeout=5) as r2:
+                    self.assertEqual(r2.status, 200)
+                    seq2 = int(r2.headers["X-Frame-Seq"])
+                    self.assertGreater(seq2, seq1)
+
+                with urllib.request.urlopen(f"{base}/api/status", timeout=5) as r:
+                    st = json.loads(r.read().decode("utf-8"))
+                    self.assertTrue(st["camera_live"])
+                    self.assertEqual(st["frames_served"], 2)
+
+                app.step()
+                req = urllib.request.Request(f"{base}/api/close", method="POST", data=b"{}")
+                with urllib.request.urlopen(req, timeout=5) as r:
+                    self.assertEqual(r.status, 200)
+                self.assertTrue(xray_mode.exit_requested)
+                app.step()
+                self.assertEqual(app.screen, MODE_MENU)
+                self.assertIsNone(xray_mode.bridge)
 
                 # Settings & clean exit
                 app.step(key=ord("s"))

@@ -1,19 +1,11 @@
 """Shared camera, MediaPipe hand tracking, One-Euro smoothing, calibration, and gestures."""
 
 from dataclasses import dataclass, field
-import json
-import math
-import os
-import sys
-import threading
-import time
+import json, math, os, sys, threading, time
 from typing import Any, Dict, List, Optional, Tuple, Union
-
-import cv2
-import mediapipe as mp
+import cv2, mediapipe as mp, numpy as np
 from mediapipe.tasks import python as mp_python
 from mediapipe.tasks.python import vision as mp_vision
-import numpy as np
 
 WIN_W, WIN_H = 1280, 720
 HAND_CONNECTIONS = [
@@ -122,8 +114,10 @@ class CameraSource:
         self.stream_fps, self.buffer_prop_supported = 0.0, False
         self.buffer_prop_note = "Not opened"
         self._lock, self._stop_evt = threading.Lock(), threading.Event()
+        self._frame_cond = threading.Condition(self._lock)
         self._thread: Optional[threading.Thread] = None
         self._latest_frame: Optional[np.ndarray] = None
+        self._frame_seq: int = 0
         self._cam_stamps: List[float] = []
 
     def open(self, source: Optional[str] = None) -> bool:
@@ -166,8 +160,11 @@ class CameraSource:
         if not ok or test_frame is None or test_frame.size == 0:
             cap.release(); self.last_error = f"Connected to '{self.source_str}' but received no frames."; return False
 
-        self.cap, self.is_live, self._latest_frame = cap, True, test_frame
-        self._cam_stamps = [time.perf_counter()]
+        with self._frame_cond:
+            self.cap, self.is_live, self._latest_frame = cap, True, test_frame
+            self._frame_seq += 1
+            self._cam_stamps = [time.perf_counter()]
+            self._frame_cond.notify_all()
         self.stream_fps = float(cap.get(cv2.CAP_PROP_FPS) or 0.0) if self.is_file else 0.0
         if not self.is_file:
             self._stop_evt.clear()
@@ -181,27 +178,55 @@ class CameraSource:
             ok, frame = self.cap.read()
             if ok and frame is not None and frame.size > 0:
                 misses, now = 0, time.perf_counter()
-                with self._lock:
+                with self._frame_cond:
                     self._latest_frame = frame
+                    self._frame_seq += 1
                     self._cam_stamps = (self._cam_stamps + [now])[-20:]
                     if len(self._cam_stamps) >= 2:
                         dt = self._cam_stamps[-1] - self._cam_stamps[0]
                         self.stream_fps = (len(self._cam_stamps) - 1) / dt if dt > 0 else 0.0
+                    self._frame_cond.notify_all()
             else:
                 misses += 1
                 if misses > 45:
-                    self.last_error, self.is_live = f"Stream '{self.source_str}' stopped sending frames.", False; break
+                    with self._frame_cond:
+                        self.last_error, self.is_live = f"Stream '{self.source_str}' stopped sending frames.", False
+                        self._frame_cond.notify_all()
+                    break
                 time.sleep(0.005)
+
+    def _read_file_raw(self) -> Tuple[bool, Optional[np.ndarray]]:
+        with self._lock:
+            if self.cap is None or not self.is_live:
+                return False, None
+            ok, frame = self.cap.read()
+            if not ok or frame is None:
+                self.cap.set(cv2.CAP_PROP_POS_FRAMES, 0)
+                ok, frame = self.cap.read()
+            if not ok or frame is None or frame.size == 0:
+                return False, None
+            self._frame_seq += 1
+            return True, frame
+
+    def wait_next_raw(self, after_seq: int = 0, timeout: float = 0.12) -> Tuple[int, Optional[np.ndarray]]:
+        if self.cap is None or not self.is_live:
+            return after_seq, None
+        if self.is_file:
+            ok, frame = self._read_file_raw()
+            return (self._frame_seq, frame) if ok else (after_seq, None)
+        with self._frame_cond:
+            if self._frame_seq <= after_seq and self.is_live:
+                self._frame_cond.wait_for(lambda: (self._frame_seq > after_seq) or (not self.is_live), timeout=timeout)
+            if not self.is_live or self._latest_frame is None or self._frame_seq <= after_seq:
+                return self._frame_seq, None
+            return self._frame_seq, self._latest_frame
 
     def read_frame(self, flip: bool = True) -> Tuple[bool, Optional[np.ndarray]]:
         if self.cap is None or not self.is_live:
             return False, None
         if self.is_file:
-            ok, frame = self.cap.read()
-            if not ok or frame is None:
-                self.cap.set(cv2.CAP_PROP_POS_FRAMES, 0)
-                ok, frame = self.cap.read()
-            if not ok or frame is None or frame.size == 0: return False, None
+            ok, frame = self._read_file_raw()
+            if not ok or frame is None: return False, None
         else:
             with self._lock: frame = self._latest_frame
             if frame is None: return False, None
@@ -221,7 +246,9 @@ class CameraSource:
                 if self.cap.isOpened(): self.cap.release()
             finally:
                 self.cap = None
-        self._latest_frame, self.is_live, self.stream_fps = None, False, 0.0
+        with self._frame_cond:
+            self._latest_frame, self.is_live, self.stream_fps = None, False, 0.0
+            self._frame_cond.notify_all()
 
 
 class PinchDebouncer:

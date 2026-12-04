@@ -1,26 +1,16 @@
 """Combined Camera Studio -- Single-window, single-camera interactive desktop app."""
 
-import argparse
+import argparse, textwrap
 from dataclasses import dataclass
-import textwrap
 from typing import Any, Dict, Optional, Tuple
-
-import cv2
-import numpy as np
-
-from modes import AirDrawingMode, GlobeMode, SelfiePuzzleMode
-from ui_helpers import (
-    ACCENT_CYAN, ACCENT_GREEN, ACCENT_ORANGE, ACCENT_PURPLE, ACCENT_RED, Button, FONT, FONT_SMALL,
-    FPSCounter, FingertipFX, TEXT_MUTED, TEXT_PRIMARY, ToastQueue, draw_ar_hand_hud, draw_pointer, glass_panel,
-)
-from vision import (
-    CALIBRATION_PATH, CALIBRATION_PRESETS, CameraSource, DEFAULT_CALIBRATION, HandData,
-    HandTracker, WIN_H, WIN_W, clamp_calibration, load_calibration, save_calibration,
-)
+import cv2, numpy as np
+from modes import AirDrawingMode, GlobeMode, SelfiePuzzleMode, XRayMirrorMode
+from ui_helpers import ACCENT_CYAN, ACCENT_GREEN, ACCENT_ORANGE, ACCENT_PURPLE, ACCENT_RED, Button, FONT, FONT_SMALL, FPSCounter, FingertipFX, TEXT_MUTED, TEXT_PRIMARY, ToastQueue, draw_ar_hand_hud, draw_pointer, glass_panel
+from vision import CALIBRATION_PATH, CALIBRATION_PRESETS, CameraSource, DEFAULT_CALIBRATION, HandData, HandTracker, WIN_H, WIN_W, clamp_calibration, load_calibration, save_calibration
 
 WIN_NAME = "Combined Camera Studio"
 MODE_MENU, MODE_SETTINGS, MODE_CALIBRATE = "MENU", "SETTINGS", "CALIBRATE"
-MODE_GLOBE, MODE_DRAW, MODE_PUZZLE = "3D_GLOBE", "AIR_DRAWING", "SELFIE_PUZZLE"
+MODE_GLOBE, MODE_DRAW, MODE_PUZZLE, MODE_XRAY = "3D_GLOBE", "AIR_DRAWING", "SELFIE_PUZZLE", "XRAY_MIRROR"
 _MENU_BG = np.full((WIN_H, WIN_W, 3), (14, 16, 26), dtype=np.uint8)
 
 
@@ -38,7 +28,7 @@ class MouseState:
 
 
 class StudioApp:
-    """Coordinates shared camera, hand tracking, calibration, gestures, AR HUD, and 3 modes."""
+    """Coordinates shared camera, hand tracking, calibration, gestures, AR HUD, and 4 modes."""
 
     def __init__(self, camera_source: str = "0", flip: bool = True, headless: bool = False, calibration_path: str = CALIBRATION_PATH):
         self.calibration_path = calibration_path
@@ -51,16 +41,18 @@ class StudioApp:
         self.flip, self.headless = flip, headless
         self.screen = self.prev_screen = MODE_MENU
         self.running, self.help_open, self.last_app_fps = True, False, 0.0
-        self.modes = {MODE_GLOBE: GlobeMode(), MODE_DRAW: AirDrawingMode(), MODE_PUZZLE: SelfiePuzzleMode()}
+        self.modes = {MODE_GLOBE: GlobeMode(), MODE_DRAW: AirDrawingMode(), MODE_PUZZLE: SelfiePuzzleMode(), MODE_XRAY: XRayMirrorMode()}
         self.camera_input, self.editing_camera = str(camera_source), False
 
         self.cards = [
-            (MODE_GLOBE, Button(70, 210, 350, 340, ""), "3D Globe",
-             "Interactive textured Earth over live video. Pinch both hands to resize/move, spin, or drag.", "Hand: 2-Hand Pinch / Drag", ACCENT_CYAN),
-            (MODE_DRAW, Button(465, 210, 350, 340, ""), "Air Drawing",
-             "Draw glowing neon strokes in mid-air with particles, eraser, undo, and PNG save.", "Hand: Index = Draw | Fist = Stop", ACCENT_GREEN),
-            (MODE_PUZZLE, Button(860, 210, 350, 340, ""), "Selfie Puzzle",
-             "Pinch-drag a live selfie region, shuffle into 9 tiles, and solve by hand or mouse.", "Hand: Pinch & Drag", ACCENT_ORANGE),
+            (MODE_GLOBE, Button(48, 205, 278, 345, ""), "3D Globe",
+             "Interactive textured Earth over live video. Pinch both hands to move, resize, or spin.", "2-Hand Pinch / Spin", ACCENT_CYAN),
+            (MODE_DRAW, Button(350, 205, 278, 345, ""), "Air Drawing",
+             "Draw glowing neon strokes in mid-air with particles, eraser, undo, and PNG save.", "Index=Draw | Fist=Stop", ACCENT_GREEN),
+            (MODE_PUZZLE, Button(652, 205, 278, 345, ""), "Selfie Puzzle",
+             "Pinch-drag a live selfie region, shuffle into 9 tiles, and solve by hand or mouse.", "Pinch & Drag Tiles", ACCENT_ORANGE),
+            (MODE_XRAY, Button(954, 205, 278, 345, ""), "X-Ray Mirror",
+             "Three.js skull, brain, muscles & hand bones tracked live over shared camera bridge.", "Face + Hands (WebView)", ACCENT_PURPLE),
         ]
         self.btn_cal = Button(WIN_W - 445, 42, 138, 38, "Calibrate [K]")
         self.btn_settings = Button(WIN_W - 297, 42, 127, 38, "Settings [S]")
@@ -106,8 +98,12 @@ class StudioApp:
         self.cfg = dict(DEFAULT_CALIBRATION); self._apply_cfg(True)
 
     def switch_mode(self, target: str):
+        if self.screen == MODE_XRAY and target != MODE_XRAY:
+            self.modes[MODE_XRAY].deactivate()
         if target in self.modes and target != self.screen:
             self.modes[target].reset()
+            if target == MODE_XRAY:
+                self.modes[MODE_XRAY].activate(self.camera, lambda: self.flip, launch_ui=not self.headless)
         if target in (MODE_SETTINGS, MODE_CALIBRATE) and self.screen not in (MODE_SETTINGS, MODE_CALIBRATE):
             self.prev_screen = self.screen
         self.editing_camera, self.help_open, self.screen = target == MODE_SETTINGS, False, target
@@ -141,44 +137,45 @@ class StudioApp:
     def _draw_help_overlay(self, frame: np.ndarray):
         if not self.help_open:
             return
-        glass_panel(frame, WIN_W // 2 - 285, WIN_H // 2 - 175, 570, 355, alpha=0.90, border_color=ACCENT_CYAN)
-        cv2.putText(frame, "Gestures & Shortcuts Guide", (WIN_W // 2 - 255, WIN_H // 2 - 135), FONT, 0.72, ACCENT_CYAN, 1, cv2.LINE_AA)
+        glass_panel(frame, WIN_W // 2 - 295, WIN_H // 2 - 190, 590, 380, alpha=0.90, border_color=ACCENT_CYAN)
+        cv2.putText(frame, "Gestures & Shortcuts Guide", (WIN_W // 2 - 265, WIN_H // 2 - 150), FONT, 0.72, ACCENT_CYAN, 1, cv2.LINE_AA)
         for idx, (k, d) in enumerate([
             ("Pinch (Thumb+Index)", "Select menu cards, buttons & drag tiles"),
             ("Peace Sign", "Return to Main Menu (when enabled)"),
             ("Thumbs-Up", "Show confirmation toast (when enabled)"),
             ("Open Palm", "Pause / Resume in active modes"),
             ("3D Globe (2 Hands)", "Both pinch: summon/move/resize | Pinch+2 fingers: spin"),
+            ("X-Ray Mirror [4]", "Face + 2-hand anatomy WebView (M or Back closes)"),
             ("Keys: K / S / A / V / H", "Calibrate / Settings / AR HUD / FX / Help"),
-            ("Keys: 1-3 / M / Esc", "Open Mode / Back to Menu / Quit on Menu"),
+            ("Keys: 1-4 / M / Esc", "Open Mode / Back to Menu / Quit on Menu"),
         ]):
-            ry = WIN_H // 2 - 90 + idx * 35
-            cv2.putText(frame, k, (WIN_W // 2 - 255, ry), FONT_SMALL, 0.45, TEXT_PRIMARY, 1, cv2.LINE_AA)
-            cv2.putText(frame, d, (WIN_W // 2 - 35, ry), FONT_SMALL, 0.43, TEXT_MUTED, 1, cv2.LINE_AA)
+            ry = WIN_H // 2 - 106 + idx * 34
+            cv2.putText(frame, k, (WIN_W // 2 - 265, ry), FONT_SMALL, 0.45, TEXT_PRIMARY, 1, cv2.LINE_AA)
+            cv2.putText(frame, d, (WIN_W // 2 - 35, ry), FONT_SMALL, 0.42, TEXT_MUTED, 1, cv2.LINE_AA)
 
     def _render_menu(self, frame: np.ndarray, hand: HandData, key: int):
         cv2.addWeighted(frame, 0.35, _MENU_BG, 0.65, 0, dst=frame)
         glass_panel(frame, 40, 22, WIN_W - 80, 120, alpha=0.72, border_color=ACCENT_CYAN)
         cv2.putText(frame, "Combined Camera Studio", (70, 72), FONT, 1.12, TEXT_PRIMARY, 2, cv2.LINE_AA)
-        cv2.putText(frame, "Point with index finger and PINCH a card (or mouse / keys 1-3)", (72, 110), FONT_SMALL, 0.54, TEXT_MUTED, 1, cv2.LINE_AA)
+        cv2.putText(frame, "Point with index finger and PINCH a card (or mouse / keys 1-4)", (72, 110), FONT_SMALL, 0.54, TEXT_MUTED, 1, cv2.LINE_AA)
 
         ptr, clicked = self._pointer(hand)
         for b, acc in ((self.btn_cal, ACCENT_PURPLE), (self.btn_settings, ACCENT_CYAN), (self.btn_quit, ACCENT_RED)):
             b.draw(frame, hovered=b.contains(ptr) or b.contains(self.mouse.pos), accent=acc)
         if not self.camera.is_live:
-            glass_panel(frame, 70, 152, WIN_W - 140, 44, alpha=0.85, border_color=ACCENT_RED)
-            cv2.putText(frame, f"Camera Error: {self.camera.last_error[:112]}", (88, 180), FONT_SMALL, 0.48, (140, 150, 255), 1, cv2.LINE_AA)
+            glass_panel(frame, 48, 152, WIN_W - 96, 44, alpha=0.85, border_color=ACCENT_RED)
+            cv2.putText(frame, f"Camera Error: {self.camera.last_error[:112]}", (68, 180), FONT_SMALL, 0.48, (140, 150, 255), 1, cv2.LINE_AA)
 
         for idx, (mode_id, box, title, desc, hint, accent) in enumerate(self.cards):
             hov = box.contains(ptr) or box.contains(self.mouse.pos)
             glass_panel(frame, box.x, box.y, box.w, box.h, 0.84, accent if hov else (75, 85, 115), (32, 38, 58) if hov else (20, 24, 38), 3 if hov else 1)
-            cv2.putText(frame, f"[{idx + 1}]", (box.x + 24, box.y + 42), FONT_SMALL, 0.58, accent, 1, cv2.LINE_AA)
-            cv2.putText(frame, title, (box.x + 24, box.y + 88), FONT, 0.95, TEXT_PRIMARY, 2, cv2.LINE_AA)
-            cv2.line(frame, (box.x + 24, box.y + 108), (box.x + box.w - 24, box.y + 108), accent, 1)
-            for li, line in enumerate(textwrap.wrap(desc, width=31)):
-                cv2.putText(frame, line, (box.x + 24, box.y + 148 + li * 28), FONT_SMALL, 0.52, TEXT_MUTED, 1, cv2.LINE_AA)
-            glass_panel(frame, box.x + 20, box.y + box.h - 72, box.w - 40, 46, alpha=0.75, border_color=accent)
-            cv2.putText(frame, hint, (box.x + 34, box.y + box.h - 43), FONT_SMALL, 0.48, TEXT_PRIMARY, 1, cv2.LINE_AA)
+            cv2.putText(frame, f"[{idx + 1}]", (box.x + 20, box.y + 38), FONT_SMALL, 0.55, accent, 1, cv2.LINE_AA)
+            cv2.putText(frame, title, (box.x + 20, box.y + 82), FONT, 0.84, TEXT_PRIMARY, 2, cv2.LINE_AA)
+            cv2.line(frame, (box.x + 20, box.y + 102), (box.x + box.w - 20, box.y + 102), accent, 1)
+            for li, line in enumerate(textwrap.wrap(desc, width=24)):
+                cv2.putText(frame, line, (box.x + 20, box.y + 138 + li * 26), FONT_SMALL, 0.47, TEXT_MUTED, 1, cv2.LINE_AA)
+            glass_panel(frame, box.x + 16, box.y + box.h - 66, box.w - 32, 44, alpha=0.75, border_color=accent)
+            cv2.putText(frame, hint, (box.x + 26, box.y + box.h - 38), FONT_SMALL, 0.44, TEXT_PRIMARY, 1, cv2.LINE_AA)
             if clicked and box.contains(ptr):
                 self.switch_mode(mode_id); return
 
@@ -197,7 +194,7 @@ class StudioApp:
                 elif self.btn_fx.contains(pt): self.cfg["fx_enabled"] = not self.cfg["fx_enabled"]; self._apply_cfg(True)
                 elif self.btn_help.contains(pt): self.help_open = not self.help_open
 
-        if key in (ord("1"), ord("2"), ord("3")): self.switch_mode((MODE_GLOBE, MODE_DRAW, MODE_PUZZLE)[key - ord("1")])
+        if key in (ord("1"), ord("2"), ord("3"), ord("4")): self.switch_mode((MODE_GLOBE, MODE_DRAW, MODE_PUZZLE, MODE_XRAY)[key - ord("1")])
         elif key == ord("s"): self.switch_mode(MODE_SETTINGS)
         elif key == ord("k"): self.switch_mode(MODE_CALIBRATE)
 
@@ -331,6 +328,24 @@ class StudioApp:
 
     def step(self, frame_override: Optional[np.ndarray] = None, key: int = -1) -> np.ndarray:
         self.last_app_fps = self.fps.tick()
+        if self.screen == MODE_XRAY:
+            if key == ord("q"):
+                self.running = False; self.mouse.end_frame(); return _MENU_BG.copy()
+            mode = self.modes[MODE_XRAY]
+            if mode.exit_requested or key in (ord("m"), 27):
+                self.switch_mode(MODE_MENU); self.toasts.push("Returned from X-Ray Mirror")
+                self.mouse.end_frame(); return _MENU_BG.copy()
+            frame = _MENU_BG.copy()
+            mode.update_and_render(frame, HandData(), self.mouse, key)
+            self.btn_menu.draw(frame, hovered=self.btn_menu.contains(self.mouse.pos))
+            glass_panel(frame, 130, 16, 155, 36, alpha=0.68)
+            cv2.putText(frame, mode.name, (140, 40), FONT_SMALL, 0.48, ACCENT_PURPLE, 1, cv2.LINE_AA)
+            if mode.exit_requested or (self.mouse.just_released and self.btn_menu.contains(self.mouse.pos)):
+                self.switch_mode(MODE_MENU)
+                self.toasts.push("Returned from X-Ray Mirror")
+            self.toasts.draw(frame, start_y=72); self.mouse.end_frame()
+            return frame
+
         if frame_override is not None:
             frame = cv2.resize(frame_override, (WIN_W, WIN_H)) if frame_override.shape[:2] != (WIN_H, WIN_W) else frame_override.copy()
         else:
@@ -403,6 +418,7 @@ class StudioApp:
             self.shutdown()
 
     def shutdown(self):
+        self.modes[MODE_XRAY].deactivate()
         self.tracker.close()
         self.camera.release()
         if not self.headless:

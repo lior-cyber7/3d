@@ -1,6 +1,6 @@
 # Third-Party Notices and Attribution
 
-Combined Camera Studio integrates **3D Globe**, **Gesture-Canvas**, and **selfie-puzzle-game**, using `Hand-AR` and `Hand-Tracking-AR-UI` as references (with an archived copy of `3D-Liquid-Cube-Simulation` kept in `backup_originals/`):
+Combined Camera Studio integrates **3D Globe**, **Gesture-Canvas**, **selfie-puzzle-game**, and **X-Ray Mirror**, using `Hand-AR` and `Hand-Tracking-AR-UI` as references (with an archived copy of `3D-Liquid-Cube-Simulation` kept in `backup_originals/`):
 
 ---
 
@@ -62,7 +62,24 @@ Combined Camera Studio integrates **3D Globe**, **Gesture-Canvas**, and **selfie
 
 ---
 
-All five referenced and integrated projects retain their full MIT License terms:
+## 6. X-Ray Mirror (Active Mode 4)
+- Source: https://github.com/Hashem-Al-Ghaili/xray-mirror
+- Author: Hashem Al-Ghaili
+- License: MIT License
+- Original Notice:
+  MIT License
+  Copyright (c) 2026 Hashem Al-Ghaili
+
+- **Anatomical Dataset Attribution (Preserved)**:
+  Anatomy models: BodyParts3D, © The Database Center for Life Science, licensed under **CC Attribution-Share Alike 2.1 Japan** (CC BY-SA 2.1 JP). Models were simplified and re-aligned.
+
+- **Bundled Web Libraries**:
+  - `three@0.160.0` (`modes/xray_mirror_web/vendor/three.module.js`) — MIT License
+  - `@mediapipe/tasks-vision@0.10.14` (`modes/xray_mirror_web/vendor/vision_bundle.mjs`, `wasm/`, and `.task` models) — Apache License 2.0
+
+---
+
+All referenced and integrated MIT-licensed projects retain their full MIT License terms:
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal

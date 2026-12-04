@@ -1,3 +1,4 @@
 opencv-python>=4.10,<5
 mediapipe>=0.10.18,<0.10.30
 numpy>=1.26,<2
+pywebview>=5.0

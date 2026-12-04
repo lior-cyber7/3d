@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { Check, Copy, Download, Terminal } from 'lucide-react';
 
 interface ModeSpec {
-  id: 'cube' | 'drawing' | 'puzzle';
+  id: 'globe' | 'drawing' | 'puzzle' | 'xray';
   index: string;
   title: string;
   origin: string;
@@ -13,7 +13,7 @@ interface ModeSpec {
 
 const MODES: ModeSpec[] = [
   {
-    id: 'cube',
+    id: 'globe',
     index: '01',
     title: '3D Globe',
     origin: 'chrisoh-zip/3d-globe',
@@ -66,6 +66,24 @@ const MODES: ModeSpec[] = [
       'P preview, R restart, N new selfie, M or Esc Menu',
     ],
   },
+  {
+    id: 'xray',
+    index: '04',
+    title: 'X-Ray Mirror',
+    origin: 'Hashem-Al-Ghaili/xray-mirror (MIT) & BodyParts3D (CC BY-SA 2.1 JP)',
+    summary:
+      'Real-time 3D skull, jaw, brain, muscles, eyes, and 2-hand bone rig aligned to your live camera inside pywebview (Edge WebView2) or browser fallback via the shared 127.0.0.1 HTTP/1.1 camera bridge.',
+    gestures: [
+      'Face Landmarker (468 points + jawOpen blendshape): tracks head turn, nod, tilt & jaw opening live',
+      'Two-hand Landmarker: renders articulated 3D palm & finger bones with hand veil masking',
+      'Fingertip X-Ray Lens mode: circular live lens reveal follows your index fingertip (or mouse cursor)',
+    ],
+    fallback: [
+      'Toggle Skull/Brain/Muscles/Eyes/Outline/Hands layers, Labels, X-Ray vs Solid shaders, & Fit sliders',
+      'Works offline with bundled Three.js r160 + MediaPipe WASM/models (CDN fallback only if deleted/non-SIMD)',
+      'Back to Menu button, closing WebView window, or pressing M releases the local bridge cleanly',
+    ],
+  },
 ];
 
 const POWERSHELL_COMMANDS = `Expand-Archive -Path .\\combined_camera_studio.zip -DestinationPath .\\
@@ -77,21 +95,20 @@ python main.py`;
 
 const LINE_COUNTS = [
   { project: 'Originals combined total (before integration)', physical: '3,248', code: '2,450' },
-  { project: 'combined_camera_studio v2 (calibration, gestures, FX)', physical: '1,944', code: '1,683' },
-  { project: 'combined_camera_studio v3 (AR HUD, One-Euro, ROI liquid)', physical: '1,704', code: '1,465' },
-  { project: 'combined_camera_studio v4 (3D Globe replacing Cube, <1.5k)', physical: '1,740', code: '1,490', strong: true },
+  { project: 'combined_camera_studio v4 (3 modes: Globe, Drawing, Puzzle)', physical: '1,740', code: '1,490' },
+  { project: 'combined_camera_studio v5 (+ Mode 4: X-Ray Mirror bridge)', physical: '1,994', code: '1,717', strong: true },
 ];
 
 const BENCHMARKS = [
   { screen: 'MENU (AR HUD + FX ON)', before: '43.66 FPS / 14.39 ms', after: '49.62 FPS / 13.44 ms', note: '1-hand 640x480 tracker' },
-  { screen: 'CALIBRATE', before: '35.73 FPS / 14.10 ms', after: '39.85 FPS / 13.55 ms', note: 'Live ROI box + pinch meter' },
-  { screen: '3D_GLOBE (vs v2 Cube)', before: '20.81 FPS / 15.90 ms', after: '36.69 FPS / 13.75 ms', note: '+76.3% FPS; 2-hand MediaPipe mode' },
-  { screen: 'AIR_DRAWING', before: '46.17 FPS / 15.32 ms', after: '55.89 FPS / 13.45 ms', note: 'Tracked stroke + glow LUT' },
-  { screen: 'SELFIE_PUZZLE', before: '37.84 FPS / 14.16 ms', after: '58.29 FPS / 13.58 ms', note: 'Tracked tile board + PIP' },
+  { screen: '3D_GLOBE (2-hand mode)', before: '20.81 FPS / 15.90 ms', after: '35.39 FPS / 13.81 ms', note: 'Tracked 2-hand mode' },
+  { screen: 'AIR_DRAWING', before: '46.17 FPS / 15.32 ms', after: '53.22 FPS / 13.79 ms', note: 'Tracked stroke + glow LUT' },
+  { screen: 'SELFIE_PUZZLE', before: '37.84 FPS / 14.16 ms', after: '56.53 FPS / 14.53 ms', note: 'Tracked tile board + PIP' },
+  { screen: 'XRAY_MIRROR (HTTP/1.1 bridge)', before: '—', after: '186.58 FPS / 1.53 ms enc', note: 'Cached seq JPEG + WebGL WebView' },
 ];
 
 export default function App() {
-  const [selectedMode, setSelectedMode] = useState<ModeSpec['id']>('cube');
+  const [selectedMode, setSelectedMode] = useState<ModeSpec['id']>('globe');
   const [copied, setCopied] = useState(false);
 
   const activeMode = MODES.find((m) => m.id === selectedMode) ?? MODES[0];
@@ -149,12 +166,12 @@ export default function App() {
               <span>MIT Licensed</span>
             </div>
             <h1 className="text-4xl font-bold tracking-tight text-slate-900 sm:text-5xl text-balance">
-              Three hand-gesture camera apps unified into one studio.
+              Four gesture &amp; face-tracked camera apps in one studio.
             </h1>
             <p className="max-w-2xl text-base leading-relaxed text-slate-600">
-              Combined Camera Studio merges 3D Globe, Air Drawing, and Selfie Puzzle into a single shared camera
-              stream and MediaPipe hand tracker. Select modes from an on-screen menu using index-finger pointing and
-              pinch gestures, or switch anytime with keyboard and mouse fallbacks.
+              Combined Camera Studio unifies 3D Globe, Air Drawing, Selfie Puzzle, and X-Ray Mirror into one shared
+              camera stream without opening duplicate webcam locks. Choose any mode from the gesture-controlled menu or
+              with keyboard and mouse fallbacks.
             </p>
             <div className="flex flex-wrap items-center gap-4 pt-2">
               <a
@@ -163,7 +180,7 @@ export default function App() {
                 className="inline-flex items-center gap-2.5 rounded-lg bg-blue-700 px-5 py-3 text-sm font-semibold text-white hover:bg-blue-800 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 transition-colors whitespace-nowrap shrink-0"
               >
                 <Download className="h-4 w-4" aria-hidden="true" />
-                <span>Download combined_camera_studio.zip (6.6 MB)</span>
+                <span>Download combined_camera_studio.zip (16.2 MB)</span>
               </a>
               <a
                 href="#setup"
@@ -174,8 +191,9 @@ export default function App() {
               </a>
             </div>
             <p className="text-sm text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-4 py-3">
-              Verification notice: Automated headless tests passed using synthetic video, but live physical webcam
-              capture and DroidCam URL streaming have not yet been verified on Windows.
+              Verification notice: Automated unit tests, HTTP camera bridge benchmarks, and headless Chromium WebGL
+              checks passed on Linux, while live Windows webcam capture, DroidCam URL streaming, and Edge WebView2
+              windowing have not yet been verified on physical Windows hardware.
             </p>
           </div>
 
@@ -191,24 +209,24 @@ export default function App() {
                 <dd className="font-mono text-slate-900">vision.py, ui_helpers.py</dd>
               </div>
               <div className="flex justify-between py-2.5">
-                <dt className="text-slate-500">Mode Modules</dt>
-                <dd className="font-mono text-slate-900">modes/*.py</dd>
+                <dt className="text-slate-500">4 Modes + WebView Bridge</dt>
+                <dd className="font-mono text-slate-900">modes/*.py, xray_mirror_web/</dd>
               </div>
               <div className="flex justify-between py-2.5">
-                <dt className="text-slate-500">Hand Model &amp; Tracking</dt>
-                <dd className="font-mono text-slate-900">640×480 VIDEO mode</dd>
+                <dt className="text-slate-500">Offline Bundled Models</dt>
+                <dd className="font-mono text-slate-900">hand + face .task, Three.js, WASM</dd>
               </div>
               <div className="flex justify-between py-2.5">
                 <dt className="text-slate-500">Calibration, AR HUD &amp; FX</dt>
                 <dd className="font-mono text-slate-900">calibration.json / [K] [A] [V]</dd>
               </div>
               <div className="flex justify-between py-2.5">
-                <dt className="text-slate-500">Production Code</dt>
-                <dd className="font-mono tabular-nums text-slate-900">1,740 physical / 1,490 code</dd>
+                <dt className="text-slate-500">Python Runtime Dependencies</dt>
+                <dd className="font-mono text-slate-900">opencv, mediapipe, numpy, pywebview</dd>
               </div>
               <div className="flex justify-between py-2.5">
-                <dt className="text-slate-500">Originals &amp; Backups</dt>
-                <dd className="font-mono text-slate-900">backup_originals/</dd>
+                <dt className="text-slate-500">Originals &amp; Notices</dt>
+                <dd className="font-mono text-slate-900">backup_originals/, THIRD_PARTY_NOTICES.md</dd>
               </div>
             </dl>
           </div>
