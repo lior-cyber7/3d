@@ -3,7 +3,12 @@
 import os
 import sys
 import tempfile
+import threading
+import time
+import tracemalloc
 import unittest
+from types import SimpleNamespace
+from unittest import mock
 
 import cv2
 import numpy as np
@@ -16,6 +21,7 @@ from main import MODE_CALIBRATE, MODE_DRAW, MODE_GLOBE, MODE_MENU, MODE_PUZZLE, 
 import modes.air_drawing as air_mod
 from modes.globe import Controls, Earth, compose, two_fingers_up
 from modes.selfie_puzzle import BOARD_X, BOARD_Y, PIECE_PX, Puzzle, TILE_GAP
+from object_detector import YoloObjectDetector, probe_compute_backend, select_yolo_device
 from ui_helpers import FingertipFX, draw_ar_hand_hud
 from vision import (
     CameraSource, GestureDebouncer, HandData, HandTracker, PinchDebouncer, WIN_H, WIN_W,
@@ -490,6 +496,422 @@ class TestStudioCore(unittest.TestCase):
             self.assertEqual(app2.camera.source_str, vid2)
             self.assertTrue(app2.camera.is_live)
             app2.shutdown()
+
+    def test_yolo_device_selection_and_error_handling(self):
+        fake_cuda = SimpleNamespace(is_available=lambda: True, device_count=lambda: 1)
+        fake_cpu = SimpleNamespace(is_available=lambda: False, device_count=lambda: 0)
+        with mock.patch.dict(sys.modules, {"torch": SimpleNamespace(cuda=fake_cuda)}):
+            self.assertEqual(select_yolo_device(), "cuda:0")
+        with mock.patch.dict(sys.modules, {"torch": SimpleNamespace(cuda=fake_cpu)}):
+            self.assertEqual(select_yolo_device(), "cpu")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            missing_pt = os.path.join(tmp, "missing_yolov8n.pt")
+            det_missing = YoloObjectDetector(weights_path=missing_pt, enabled=True)
+            snap_m = det_missing.detect_once(np.zeros((240, 320, 3), dtype=np.uint8))
+            self.assertEqual(snap_m.status, "Error")
+            self.assertIn("Missing YOLOv8 weights", snap_m.error)
+            det_missing.close()
+
+        def _missing_pkg(_w):
+            raise ImportError("No module named 'ultralytics'")
+
+        det_imp = YoloObjectDetector(enabled=True, model_factory=_missing_pkg)
+        snap_i = det_imp.detect_once(np.zeros((240, 320, 3), dtype=np.uint8))
+        self.assertEqual(snap_i.status, "Error")
+        self.assertIn("Ultralytics not installed", snap_i.error)
+        det_imp.close()
+
+        # Runtime CUDA failure falls back cleanly to CPU without crashing
+        class _CudaFallbackModel:
+            names = {0: "person"}
+            def predict(self, source, conf, device, imgsz, verbose):
+                if device != "cpu":
+                    raise RuntimeError("CUDA out of memory")
+                boxes = SimpleNamespace(
+                    xyxy=np.array([[10.0, 20.0, 110.0, 200.0]], dtype=np.float32),
+                    conf=np.array([0.88], dtype=np.float32),
+                    cls=np.array([0], dtype=np.float32),
+                    __len__=lambda self: 1,
+                )
+                return [SimpleNamespace(names=self.names, boxes=boxes)]
+
+        det_fb = YoloObjectDetector(enabled=True, model_factory=lambda _w: _CudaFallbackModel())
+        det_fb.device = "cuda:0"
+        snap_fb = det_fb.detect_once(np.zeros((240, 320, 3), dtype=np.uint8))
+        self.assertEqual(snap_fb.status, "Active")
+        self.assertEqual(det_fb.device, "cpu")
+        self.assertEqual(snap_fb.total_count, 1)
+        det_fb.close()
+
+        # Empty frame handling
+        self.assertEqual(det_fb.detect_once(None).status, "No Frame")
+
+    def test_yolo_single_load_filtering_counts_and_rendering(self):
+        load_calls = {"n": 0}
+        class _FakeBoxes:
+            def __init__(self, xyxy, conf, cls):
+                self.xyxy = xyxy
+                self.conf = conf
+                self.cls = cls
+            def __len__(self):
+                return len(self.conf)
+
+        class _FakeYoloModel:
+            names = {0: "person", 41: "cup", 67: "cell phone"}
+            def __init__(self):
+                self.empty_next = False
+            def predict(self, source, conf, device, imgsz, verbose):
+                if self.empty_next:
+                    return [SimpleNamespace(names=self.names, boxes=_FakeBoxes(np.zeros((0, 4)), np.zeros((0,)), np.zeros((0,))))]
+                return [SimpleNamespace(
+                    names=self.names,
+                    boxes=_FakeBoxes(
+                        np.array([[40, 50, 200, 320], [220, 120, 310, 250], [340, 60, 480, 300], [500, 180, 560, 280]], dtype=np.float32),
+                        np.array([0.85, 0.72, 0.61, 0.25], dtype=np.float32),
+                        np.array([0, 67, 0, 41], dtype=np.float32),
+                    ),
+                )]
+
+        fake_model = _FakeYoloModel()
+        def _factory(_w):
+            load_calls["n"] += 1
+            return fake_model
+
+        det = YoloObjectDetector(confidence=0.45, enabled=False, min_interval_sec=0.0, model_factory=_factory)
+        blank = np.zeros((480, 640, 3), dtype=np.uint8)
+        det.submit_frame(blank, camera_live=True)
+        self.assertEqual(load_calls["n"], 0)  # Disabled => zero model load
+        det.draw_overlay(blank)
+        self.assertEqual(int(blank.sum()), 0)
+
+        det.set_enabled(True)
+        snap1 = det.detect_once(blank)
+        self.assertEqual(load_calls["n"], 1)
+        self.assertEqual(snap1.total_count, 3)
+        self.assertEqual(snap1.counts, {"person": 2, "cell phone": 1})
+
+        # Toggling OFF/ON reuses single loaded model
+        det.set_enabled(False)
+        det.set_enabled(True)
+        det.set_confidence(0.75)
+        snap2 = det.detect_once(blank)
+        self.assertEqual(load_calls["n"], 1)
+        self.assertEqual(snap2.total_count, 1)
+        self.assertEqual(snap2.counts, {"person": 1})
+
+        canvas = np.zeros((WIN_H, WIN_W, 3), dtype=np.uint8)
+        det.draw_overlay(canvas, draw_boxes=True, panel_pos=(16, 62))
+        self.assertGreater(int(canvas.sum()), 0)
+
+        # 0-object frame renders cleanly without errors
+        fake_model.empty_next = True
+        snap_empty = det.detect_once(blank)
+        self.assertEqual(snap_empty.total_count, 0)
+        self.assertEqual(snap_empty.status, "Active")
+        canvas_empty = np.zeros((WIN_H, WIN_W, 3), dtype=np.uint8)
+        det.draw_overlay(canvas_empty, draw_boxes=True, panel_pos=(16, 62))
+        self.assertGreater(int(canvas_empty.sum()), 0)
+
+        # Asynchronous background worker + camera offline status
+        fake_model.empty_next = False
+        det.submit_frame(blank, camera_live=True)
+        deadline = time.perf_counter() + 2.0
+        while time.perf_counter() < deadline and det.get_snapshot().total_count == 0:
+            time.sleep(0.02)
+        self.assertGreaterEqual(det.get_snapshot().total_count, 1)
+        det.submit_frame(None, camera_live=False)
+        self.assertEqual(det.get_snapshot().status, "Camera Offline")
+        det.close()
+
+    def test_yolo_real_weights_and_studio_app_concurrent_mediapipe(self):
+        real_pt = "/tmp/yolov8n.pt"
+        if os.path.isfile(real_pt):
+            real_det = YoloObjectDetector(weights_path=real_pt, confidence=0.45, enabled=True)
+            real_snap = real_det.detect_once(np.zeros((480, 640, 3), dtype=np.uint8))
+            self.assertEqual(real_snap.status, "Active")
+            self.assertEqual(real_snap.error, "")
+            self.assertIn("person", real_det._model.names.values())
+            real_det.close()
+
+        with tempfile.TemporaryDirectory() as tmp:
+            vid_path = os.path.join(tmp, "feed.avi")
+            cfg_path = os.path.join(tmp, "cal.json")
+            _make_test_video(vid_path, frames=6)
+            app = StudioApp(camera_source=vid_path, headless=True, calibration_path=cfg_path)
+            app.start()
+
+            fake_box = SimpleNamespace(
+                xyxy=np.array([[100, 100, 300, 420]], dtype=np.float32),
+                conf=np.array([0.82], dtype=np.float32),
+                cls=np.array([63], dtype=np.float32),
+                __len__=lambda self: 1,
+            )
+            app.yolo._model_factory = lambda _w: SimpleNamespace(
+                names={63: "laptop"},
+                predict=lambda **kw: [SimpleNamespace(names={63: "laptop"}, boxes=fake_box)],
+            )
+            app.yolo.min_interval_sec = 0.0
+
+            self.assertFalse(app.yolo.enabled)
+            app.step(key=ord("o"))
+            self.assertTrue(app.yolo.enabled)
+            self.assertTrue(load_calibration(cfg_path)["yolo_enabled"])
+
+            app.step(key=ord("."))
+            self.assertAlmostEqual(app.yolo.confidence, 0.50)
+            app.step(key=ord(","))
+            self.assertAlmostEqual(app.yolo.confidence, 0.45)
+
+            # Verify Menu + all 4 modes render concurrently with MediaPipe + shared camera
+            self.assertEqual(app.step().shape, (WIN_H, WIN_W, 3))
+            deadline = time.perf_counter() + 2.0
+            while time.perf_counter() < deadline and app.yolo.get_snapshot().total_count == 0:
+                app.step()
+                time.sleep(0.02)
+            self.assertEqual(app.yolo.get_snapshot().counts, {"laptop": 1})
+            for mk, mid in ((ord("1"), MODE_GLOBE), (ord("2"), MODE_DRAW), (ord("3"), MODE_PUZZLE), (ord("4"), MODE_XRAY)):
+                app.step(key=mk)
+                self.assertEqual(app.screen, mid)
+                out = app.step()
+                self.assertEqual(out.shape, (WIN_H, WIN_W, 3))
+                self.assertTrue(app.camera.is_live)
+                self.assertIsNotNone(app.tracker._detector)
+                app.step(key=ord("m"))
+
+            app.reset_calibration()
+            self.assertFalse(app.yolo.enabled)
+            app.shutdown()
+            self.assertFalse(app.camera.is_live)
+            self.assertIsNone(app.yolo._thread)
+
+    def test_gpu_fp16_probe_fallback_chain_and_imgsz_cycle(self):
+        fake_1660s = SimpleNamespace(
+            is_available=lambda: True,
+            device_count=lambda: 1,
+            get_device_name=lambda _i: "NVIDIA GeForce GTX 1660 SUPER",
+            get_device_capability=lambda _i: (7, 5),
+        )
+        fake_torch_gpu = SimpleNamespace(
+            cuda=fake_1660s,
+            version=SimpleNamespace(cuda="12.4"),
+            inference_mode=mock.MagicMock,
+        )
+        with mock.patch.dict(sys.modules, {"torch": fake_torch_gpu}):
+            info = probe_compute_backend()
+            self.assertEqual(info["device"], "cuda:0")
+            self.assertTrue(info["cuda_available"])
+            self.assertTrue(info["fp16_supported"])
+            self.assertIn("GTX 1660 SUPER", info["device_label"])
+            self.assertIn("FP16", info["device_label"])
+
+        fake_no_cuda_build = SimpleNamespace(
+            cuda=SimpleNamespace(is_available=lambda: False, device_count=lambda: 0),
+            version=SimpleNamespace(cuda=None),
+        )
+        with mock.patch.dict(sys.modules, {"torch": fake_no_cuda_build}):
+            info_cpu = probe_compute_backend()
+            self.assertEqual(info_cpu["device"], "cpu")
+            self.assertEqual(info_cpu["device_label"], "CPU (no CUDA PyTorch)")
+
+        # Verify FP16 error falls back first to CUDA FP32 before CPU
+        class _HalfOnlyFailsModel:
+            names = {0: "person"}
+            calls = []
+            def predict(self, source, conf, device, imgsz, verbose, half=False):
+                self.calls.append((device, half, imgsz))
+                if half:
+                    raise RuntimeError("Half precision not supported")
+                boxes = SimpleNamespace(
+                    xyxy=np.array([[10.0, 20.0, 80.0, 120.0]], dtype=np.float32),
+                    conf=np.array([0.90], dtype=np.float32),
+                    cls=np.array([0], dtype=np.float32),
+                )
+                return [SimpleNamespace(names=self.names, boxes=boxes)]
+
+        fake_m = _HalfOnlyFailsModel()
+        det = YoloObjectDetector(enabled=True, model_factory=lambda _w: fake_m)
+        det.device = "cuda:0"
+        det.use_fp16 = True
+        det.device_label = "GPU:GTX 1660 SUPER FP16"
+        snap = det.detect_once(np.zeros((240, 320, 3), dtype=np.uint8))
+        self.assertEqual(snap.status, "Active")
+        self.assertEqual(det.device, "cuda:0")
+        self.assertFalse(det.use_fp16)
+        self.assertIn("FP32", det.device_label)
+        self.assertIn(("cuda:0", True, 416), fake_m.calls)
+        self.assertIn(("cuda:0", False, 416), fake_m.calls)
+        det.close()
+
+        # Verify StudioApp I-key cycles YOLOv8n inference resolution 416 -> 640 -> 320 -> 416
+        with tempfile.TemporaryDirectory() as tmp:
+            vid_path = os.path.join(tmp, "feed.avi")
+            cfg_path = os.path.join(tmp, "cal.json")
+            _make_test_video(vid_path, frames=4)
+            app = StudioApp(camera_source=vid_path, headless=True, calibration_path=cfg_path)
+            self.assertEqual(app.yolo.imgsz, 416)
+            app.step(key=ord("i"))
+            self.assertEqual(app.yolo.imgsz, 640)
+            self.assertEqual(load_calibration(cfg_path)["yolo_imgsz"], 640)
+            app.step(key=ord("i"))
+            self.assertEqual(app.yolo.imgsz, 320)
+            app.step(key=ord("i"))
+            self.assertEqual(app.yolo.imgsz, 416)
+            app.shutdown()
+
+    def test_camera_aspect_ratio_tracker_cache_seq_dedup_and_memory(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            vid_43 = os.path.join(tmp, "v43.avi")
+            _make_test_video(vid_43, frames=6)
+            cam = CameraSource(vid_43)
+            self.assertTrue(cam.open())
+            self.assertEqual((cam.capture_width, cam.capture_height), (640, 480))
+            ok, frame, seq1 = cam.read_frame_with_seq(flip=True)
+            self.assertTrue(ok)
+            self.assertEqual(frame.shape, (WIN_H, WIN_W, 3))
+            self.assertGreater(seq1, 0)
+            # 4:3 content in 16:9 canvas is letterboxed at x=[160..1120], pillars remain black
+            self.assertEqual(int(frame[:, :150].sum()), 0)
+            self.assertEqual(int(frame[:, 1130:].sum()), 0)
+            self.assertGreater(int(frame[:, 160:1120].sum()), 0)
+            ok2, _f2, seq2 = cam.read_frame_with_seq(flip=True)
+            self.assertTrue(ok2)
+            self.assertGreater(seq2, seq1)
+            cam.release()
+
+        # HandTracker detector caching (1 hand vs 2 hands) & frame_seq dedup
+        tracker = HandTracker()
+        tracker.set_num_hands(2)
+        det2 = tracker._detectors[2]
+        tracker.set_num_hands(1)
+        det1 = tracker._detectors[1]
+        tracker.set_num_hands(2)
+        self.assertIs(tracker._detectors[2], det2)
+        self.assertIs(tracker._detectors[1], det1)
+        sample = np.zeros((WIN_H, WIN_W, 3), dtype=np.uint8)
+        tracker._detector = mock.MagicMock(wraps=tracker._detector)
+        tracker.process(sample, frame_seq=42)
+        calls_after_first = tracker._detector.detect_for_video.call_count
+        tracker.process(sample, frame_seq=42)
+        self.assertEqual(tracker._detector.detect_for_video.call_count, calls_after_first)
+        tracker.close()
+
+        # Earth patch cache + AirDrawing glow cache
+        earth = Earth()
+        c = Controls()
+        c.visible = True
+        p1 = earth._render_patch(0.25, 0.1, 240)
+        p2 = earth._render_patch(0.25, 0.1, 240)
+        self.assertIs(p1[0], p2[0])
+        self.assertIs(p1[1], p2[1])
+
+        draw_mode = air_mod.AirDrawingMode()
+        draw_mode._begin_stroke((100, 100))
+        draw_mode._extend_stroke((200, 200))
+        draw_mode._end_stroke()
+        draw_mode.update_and_render(sample.copy(), HandData(), mock.MagicMock(down=False, just_released=False, pos=(0, 0)), -1)
+        self.assertFalse(draw_mode._glow_dirty)
+        self.assertGreater(int(draw_mode._glow_cache.sum()), 0)
+        with mock.patch("modes.air_drawing.cv2.GaussianBlur", side_effect=AssertionError("Should hit cache")):
+            draw_mode.update_and_render(sample.copy(), HandData(), mock.MagicMock(down=False, just_released=False, pos=(0, 0)), -1)
+
+        # Bounded memory over repeated frames with YOLO enabled + X-Ray Mirror
+        with tempfile.TemporaryDirectory() as tmp:
+            vid_path = os.path.join(tmp, "feed.avi")
+            cfg_path = os.path.join(tmp, "cal.json")
+            _make_test_video(vid_path, frames=8)
+            app = StudioApp(camera_source=vid_path, headless=True, calibration_path=cfg_path)
+            app.start()
+            real_pt = "/tmp/yolov8n.pt"
+            if os.path.isfile(real_pt):
+                app.yolo.weights_path = real_pt
+                app.step(key=ord("o"))
+                deadline = time.perf_counter() + 10.0
+                while time.perf_counter() < deadline and app.yolo.get_snapshot().status != "Active":
+                    app.step()
+                    time.sleep(0.03)
+            app.step(key=ord("4"))
+            app.step(key=ord("d"))
+            for _ in range(10):
+                app.step()
+            tracemalloc.start()
+            snap_a = tracemalloc.take_snapshot()
+            for _ in range(30):
+                app.step()
+            snap_b = tracemalloc.take_snapshot()
+            tracemalloc.stop()
+            diff_kb = sum(s.size_diff for s in snap_b.compare_to(snap_a, "lineno")) / 1024.0
+            self.assertLess(diff_kb, 1024.0)
+            app.shutdown()
+
+    def test_yolo_concurrent_frame_immutability_and_param_sync(self):
+        """Regression test: concurrent submit_frame overwrites must never mutate active inference frame or tear params."""
+        infer_started = threading.Event()
+        allow_finish = threading.Event()
+        recorded = []
+        frame_flags_ro = []
+        mutated_mid_infer = []
+
+        class _BarrierYoloModel:
+            names = {0: "person"}
+
+            def predict(self, source, conf, device, imgsz, verbose):
+                val0 = int(source[0, 0, 0])
+                # Skip initial zero warmup dummy frame
+                if val0 == 0:
+                    return [SimpleNamespace(names=self.names, boxes=None)]
+                frame_flags_ro.append(not source.flags.writeable)
+                if val0 == 11:
+                    before = source.copy()
+                    infer_started.set()
+                    self.assert_ok = allow_finish.wait(timeout=3.0)
+                    mutated_mid_infer.append(not np.array_equal(source, before))
+                recorded.append((val0, round(float(conf), 2), int(imgsz)))
+                return [SimpleNamespace(names=self.names, boxes=None)]
+
+        det = YoloObjectDetector(
+            confidence=0.45, imgsz=416, enabled=True, min_interval_sec=0.0,
+            model_factory=lambda _w: _BarrierYoloModel(),
+        )
+        try:
+            f1 = np.full((240, 320, 3), 11, dtype=np.uint8)
+            det.submit_frame(f1, camera_live=True, frame_seq=1)
+            self.assertTrue(infer_started.wait(timeout=3.0))
+
+            # While worker is blocked inside predict() on frame 11:
+            # 1) Rapidly overwrite newer frames (22, 33, 44, 55) from the UI thread without blocking.
+            # 2) Update confidence and imgsz concurrently mid-inference.
+            t_start = time.perf_counter()
+            for seq, fill_val in ((2, 22), (3, 33), (4, 44), (5, 55)):
+                det.submit_frame(np.full((240, 320, 3), fill_val, dtype=np.uint8), camera_live=True, frame_seq=seq)
+            det.set_confidence(0.75)
+            det.set_imgsz(640)
+            submit_elapsed = time.perf_counter() - t_start
+            self.assertLess(submit_elapsed, 0.2)
+
+            # Release blocked inference and wait until latest queued frame (55) completes
+            allow_finish.set()
+            deadline = time.perf_counter() + 3.0
+            while time.perf_counter() < deadline and len(recorded) < 2:
+                time.sleep(0.01)
+
+            # Exactly frame 11 (at original 0.45/416) and latest frame 55 (at updated 0.75/640) ran;
+            # stale frames 22, 33, 44 were overwritten without accumulating buffers.
+            self.assertEqual(recorded, [(11, 0.45, 416), (55, 0.75, 640)])
+            self.assertEqual(mutated_mid_infer, [False])
+            self.assertTrue(all(frame_flags_ro))
+            self.assertEqual(len(det._buffers), 2)
+
+            # Updating confidence/imgsz *after* frame 55 triggers re-run even on same frame_seq=5
+            det.set_confidence(0.60)
+            det.submit_frame(np.full((240, 320, 3), 55, dtype=np.uint8), camera_live=True, frame_seq=5)
+            deadline = time.perf_counter() + 3.0
+            while time.perf_counter() < deadline and len(recorded) < 3:
+                time.sleep(0.01)
+            self.assertEqual(recorded[-1], (55, 0.60, 640))
+        finally:
+            allow_finish.set()
+            det.close()
 
 
 if __name__ == "__main__":

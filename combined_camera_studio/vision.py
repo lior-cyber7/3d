@@ -26,14 +26,16 @@ DEFAULT_CALIBRATION: Dict[str, Any] = {
     "preset": "Balanced", "sensitivity": 1.00, "usable_area": 0.85,
     "pinch_threshold": 0.055, "stability_frames": 2, "smoothing": 0.45,
     "confidence": 0.65, "fx_enabled": True, "ar_hud_enabled": True,
-    "track_w": 640, "track_h": 480,
+    "track_w": 480, "track_h": 270,
     "gesture_pause": True, "gesture_thumbs": True, "gesture_peace": True,
     "thumbs_phrase": "Great! Action confirmed!",
     "camera_source": "", "last_droidcam_url": "",
+    "yolo_enabled": False, "yolo_confidence": 0.45, "yolo_imgsz": 416,
 }
 _NUM_BOUNDS = {
     "sensitivity": (0.70, 1.60, 2), "usable_area": (0.60, 1.00, 2),
-    "pinch_threshold": (0.030, 0.095, 3), "smoothing": (0.00, 0.85, 2), "confidence": (0.40, 0.90, 2),
+    "pinch_threshold": (0.030, 0.095, 3), "smoothing": (0.00, 0.85, 2),
+    "confidence": (0.40, 0.90, 2), "yolo_confidence": (0.15, 0.90, 2),
 }
 
 
@@ -44,7 +46,11 @@ def clamp_calibration(raw: Dict[str, Any]) -> Dict[str, Any]:
     for k, (lo, hi, dec) in _NUM_BOUNDS.items():
         cfg[k] = round(float(np.clip(cfg[k], lo, hi)), dec)
     cfg["stability_frames"] = int(np.clip(int(cfg["stability_frames"]), 1, 5))
-    for k in ("fx_enabled", "ar_hud_enabled", "gesture_pause", "gesture_thumbs", "gesture_peace"):
+    try:
+        cfg["yolo_imgsz"] = min((320, 416, 640), key=lambda v: abs(v - int(cfg.get("yolo_imgsz", 416))))
+    except Exception:
+        cfg["yolo_imgsz"] = 416
+    for k in ("fx_enabled", "ar_hud_enabled", "gesture_pause", "gesture_thumbs", "gesture_peace", "yolo_enabled"):
         cfg[k] = bool(cfg[k])
     cfg["thumbs_phrase"] = str(cfg.get("thumbs_phrase") or DEFAULT_CALIBRATION["thumbs_phrase"])[:48]
     cfg["camera_source"] = str(cfg.get("camera_source") or "")[:120]
@@ -202,12 +208,13 @@ class _OneEuro2D:
 
 
 class CameraSource:
-    """Shared VideoCapture using a latest-frame capture thread for live streams."""
+    """Shared VideoCapture using a latest-frame capture thread and aspect-preserving high-quality scaling."""
 
     def __init__(self, source: str = "0", width: int = WIN_W, height: int = WIN_H):
         self.source_str = str(source).strip() or "0"
         self.source_kind = classify_camera_source(self.source_str)
         self.width, self.height = width, height
+        self.capture_width, self.capture_height, self.capture_fourcc = 0, 0, ""
         self.cap: Optional[cv2.VideoCapture] = None
         self.last_error, self.is_live, self.is_file = "", False, False
         self.stream_fps, self.buffer_prop_supported = 0.0, False
@@ -218,6 +225,7 @@ class CameraSource:
         self._latest_frame: Optional[np.ndarray] = None
         self._frame_seq: int = 0
         self._cam_stamps: List[float] = []
+        self._fit_buf: Optional[np.ndarray] = None
 
     def _open_capture(self, parsed: Union[int, str]) -> Optional[cv2.VideoCapture]:
         if isinstance(parsed, int) and sys.platform.startswith("win"):
@@ -257,23 +265,30 @@ class CameraSource:
             self.last_error = f"Could not open camera '{self.source_str}'. Enter index (0, 1) or full stream URL."
             return False
 
-        mjpg_note = ""
+        fc_str = ""
         if isinstance(parsed, int):
             cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))
-            cap.set(cv2.CAP_PROP_FRAME_WIDTH, self.width); cap.set(cv2.CAP_PROP_FRAME_HEIGHT, self.height); cap.set(cv2.CAP_PROP_FPS, 30.0)
+            cap.set(cv2.CAP_PROP_FRAME_WIDTH, self.width)
+            cap.set(cv2.CAP_PROP_FRAME_HEIGHT, self.height)
+            cap.set(cv2.CAP_PROP_FPS, 30.0)
+            if hasattr(cv2, "CAP_PROP_CONVERT_RGB"):
+                cap.set(cv2.CAP_PROP_CONVERT_RGB, 1)
             fc = int(cap.get(cv2.CAP_PROP_FOURCC))
             fc_str = "".join(chr((fc >> (8 * i)) & 0xFF) for i in range(4)).strip() or "?"
-            mjpg_note = f"{int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))}x{int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))} {fc_str} | "
 
         set_ok = bool(cap.set(cv2.CAP_PROP_BUFFERSIZE, 1))
         buf_val = cap.get(cv2.CAP_PROP_BUFFERSIZE)
         self.buffer_prop_supported = bool(set_ok and abs(buf_val - 1.0) < 0.01)
-        self.buffer_prop_note = (f"{mjpg_note}CAP_PROP_BUFFERSIZE=1 active" if self.buffer_prop_supported
-                                 else f"{mjpg_note}BUFFERSIZE unsupported (val={buf_val:.0f}); latest-frame drop active")
 
         ok, test_frame = cap.read()
         if not ok or test_frame is None or test_frame.size == 0:
             cap.release(); self.last_error = f"Connected to '{self.source_str}' but received no frames."; return False
+
+        self.capture_height, self.capture_width = int(test_frame.shape[0]), int(test_frame.shape[1])
+        self.capture_fourcc = fc_str
+        res_note = f"{self.capture_width}x{self.capture_height}{(' ' + fc_str) if fc_str else ''} | "
+        self.buffer_prop_note = (f"{res_note}CAP_PROP_BUFFERSIZE=1 active" if self.buffer_prop_supported
+                                 else f"{res_note}BUFFERSIZE unsupported (val={buf_val:.0f}); latest-frame drop active")
 
         with self._frame_cond:
             self.cap, self.is_live, self._latest_frame = cap, True, test_frame
@@ -336,20 +351,50 @@ class CameraSource:
                 return self._frame_seq, None
             return self._frame_seq, self._latest_frame
 
-    def read_frame(self, flip: bool = True) -> Tuple[bool, Optional[np.ndarray]]:
+    def _fit_to_display(self, frame: np.ndarray, already_owned: bool) -> np.ndarray:
+        fh, fw = frame.shape[:2]
+        if fw == self.width and fh == self.height:
+            return frame if already_owned else frame.copy()
+        interp = cv2.INTER_AREA if (fw > self.width or fh > self.height) else cv2.INTER_CUBIC
+        cam_aspect = fw / max(1, fh)
+        win_aspect = self.width / max(1, self.height)
+        if abs(cam_aspect - win_aspect) <= 0.03:
+            return cv2.resize(frame, (self.width, self.height), interpolation=interp)
+        scale = min(self.width / fw, self.height / fh)
+        nw, nh = max(2, int(round(fw * scale))), max(2, int(round(fh * scale)))
+        resized = cv2.resize(frame, (nw, nh), interpolation=interp)
+        if self._fit_buf is None or self._fit_buf.shape != (self.height, self.width, 3):
+            self._fit_buf = np.zeros((self.height, self.width, 3), dtype=np.uint8)
+        else:
+            self._fit_buf.fill(0)
+        ox, oy = (self.width - nw) // 2, (self.height - nh) // 2
+        self._fit_buf[oy:oy + nh, ox:ox + nw] = resized
+        return self._fit_buf.copy()
+
+    def read_frame_with_seq(self, flip: bool = True) -> Tuple[bool, Optional[np.ndarray], int]:
         if self.cap is None or not self.is_live:
-            return False, None
+            return False, None, 0
         if self.is_file:
             ok, frame = self._read_file_raw()
-            if not ok or frame is None: return False, None
+            if not ok or frame is None:
+                return False, None, 0
+            seq = self._frame_seq
+            owned = True
         else:
-            with self._lock: frame = self._latest_frame
-            if frame is None: return False, None
-            frame = frame.copy()
-        if flip: frame = cv2.flip(frame, 1)
-        if frame.shape[1] != self.width or frame.shape[0] != self.height:
-            frame = cv2.resize(frame, (self.width, self.height), interpolation=cv2.INTER_LINEAR)
-        return True, frame
+            with self._lock:
+                frame = self._latest_frame
+                seq = self._frame_seq
+            if frame is None:
+                return False, None, 0
+            owned = False
+        if flip:
+            frame = cv2.flip(frame, 1)
+            owned = True
+        return True, self._fit_to_display(frame, owned), seq
+
+    def read_frame(self, flip: bool = True) -> Tuple[bool, Optional[np.ndarray]]:
+        ok, frame, _ = self.read_frame_with_seq(flip=flip)
+        return ok, frame
 
     def release(self):
         self._stop_evt.set()
@@ -363,6 +408,7 @@ class CameraSource:
                 self.cap = None
         with self._frame_cond:
             self._latest_frame, self.is_live, self.stream_fps = None, False, 0.0
+            self.capture_width, self.capture_height, self.capture_fourcc = 0, 0, ""
             self._frame_cond.notify_all()
 
 
@@ -448,7 +494,7 @@ class HandData:
 
 
 class HandTracker:
-    """Single MediaPipe HandLandmarker (640x480 VIDEO mode), One-Euro filter, hysteresis pinch, and gestures."""
+    """Single MediaPipe HandLandmarker (16:9 VIDEO mode), cached 1/2-hand instances, One-Euro filter, and gestures."""
 
     def __init__(self, model_path: str = DEFAULT_MODEL_PATH, cfg: Optional[Dict[str, Any]] = None, num_hands: int = 1):
         self.model_path, self.num_hands = model_path, int(np.clip(num_hands, 1, 2))
@@ -459,7 +505,11 @@ class HandTracker:
         self.debouncer = PinchDebouncer(10, c["stability_frames"])
         self.gesture_debouncer = GestureDebouncer(4, 1.5)
         self._euro = _OneEuro2D()
+        self._detectors: Dict[int, Any] = {}
+        self._det_ts_ms: Dict[int, int] = {1: 0, 2: 0}
         self._detector, self._last_ts_ms, self._pinch_held = None, 0, False
+        self._last_frame_seq: int = -1
+        self._cached_hand: Optional[HandData] = None
         self.last_track_ms = self.avg_track_ms = 0.0
         self.load_error = ""
         self._build_detector()
@@ -470,29 +520,50 @@ class HandTracker:
         self.debouncer.stability_frames = c["stability_frames"]
         self.set_confidence(c["confidence"])
 
-    def _build_detector(self):
-        self.close()
-        self._last_ts_ms = 0
+    def _create_detector(self, nh: int):
         if not os.path.isfile(self.model_path):
-            self.load_error = f"Missing MediaPipe model: {self.model_path}"; return
+            self.load_error = f"Missing MediaPipe model: {self.model_path}"
+            return None
         try:
             opts = mp_vision.HandLandmarkerOptions(
                 base_options=mp_python.BaseOptions(model_asset_path=self.model_path),
-                running_mode=mp_vision.RunningMode.VIDEO, num_hands=self.num_hands,
+                running_mode=mp_vision.RunningMode.VIDEO, num_hands=nh,
                 min_hand_detection_confidence=self.detection_confidence,
                 min_hand_presence_confidence=self.detection_confidence,
-                min_tracking_confidence=self.detection_confidence,
+                min_tracking_confidence=max(0.40, self.detection_confidence - 0.10),
             )
-            self._detector = mp_vision.HandLandmarker.create_from_options(opts)
+            det = mp_vision.HandLandmarker.create_from_options(opts)
             self.load_error = ""
+            return det
         except Exception as exc:
-            self._detector, self.load_error = None, f"Hand tracker init failed: {exc}"
+            self.load_error = f"Hand tracker init failed: {exc}"
+            return None
+
+    def _build_detector(self):
+        self.close()
+        self._det_ts_ms = {1: 0, 2: 0}
+        self._last_ts_ms = 0
+        self._last_frame_seq = -1
+        self._cached_hand = None
+        det = self._create_detector(self.num_hands)
+        if det is not None:
+            self._detectors[self.num_hands] = det
+        self._detector = det
 
     def set_num_hands(self, num_hands: int):
         target = int(np.clip(num_hands, 1, 2))
         if target != self.num_hands:
             self.num_hands = target
-            self._build_detector()
+            self._last_frame_seq = -1
+            self._cached_hand = None
+            det = self._detectors.get(target)
+            if det is None:
+                det = self._create_detector(target)
+                if det is not None:
+                    self._detectors[target] = det
+                    self._det_ts_ms[target] = 0
+            self._detector = det
+            self._last_ts_ms = self._det_ts_ms.get(target, 0)
 
     def set_confidence(self, confidence: float):
         clamped = float(np.clip(confidence, 0.40, 0.90))
@@ -505,24 +576,36 @@ class HandTracker:
         return (int(np.clip(0.5 + ((nx - 0.5) / u) * self.sensitivity, 0.0, 1.0) * (w - 1)),
                 int(np.clip(0.5 + ((ny - 0.5) / u) * self.sensitivity, 0.0, 1.0) * (h - 1)))
 
-    def process(self, frame_bgr: np.ndarray) -> HandData:
+    def process(self, frame_bgr: np.ndarray, frame_seq: int = 0) -> HandData:
         if self._detector is None or frame_bgr is None:
             self.debouncer.update(False); self.gesture_debouncer.update("NONE"); self._euro.reset(); self._pinch_held = False
+            self._last_frame_seq = -1; self._cached_hand = None
             return HandData()
+        if frame_seq > 0 and frame_seq == self._last_frame_seq and self._cached_hand is not None:
+            ch = self._cached_hand
+            return HandData(
+                ch.detected, ch.landmarks, ch.landmarks_px, ch.index_tip, ch.pinch_center,
+                ch.pinch_dist_norm, ch.pinch_px, ch.is_pinching, False,
+                ch.is_open_hand, ch.draw_gesture, ch.pose, None, ch.hands_by_label, ch.hands_list,
+            )
+
         t0 = time.perf_counter()
         h, w = frame_bgr.shape[:2]
         tw, th = self.track_size
         small = cv2.resize(frame_bgr, (tw, th), interpolation=cv2.INTER_LINEAR) if (w != tw or h != th) else frame_bgr
         rgb = cv2.cvtColor(small, cv2.COLOR_BGR2RGB)
-        self._last_ts_ms = max(self._last_ts_ms + 1, int(time.perf_counter() * 1000))
-        result = self._detector.detect_for_video(mp.Image(image_format=mp.ImageFormat.SRGB, data=rgb), self._last_ts_ms)
+        ts_ms = max(self._det_ts_ms.get(self.num_hands, 0) + 1, int(time.perf_counter() * 1000))
+        self._det_ts_ms[self.num_hands] = self._last_ts_ms = ts_ms
+        result = self._detector.detect_for_video(mp.Image(image_format=mp.ImageFormat.SRGB, data=rgb), ts_ms)
         dt_ms = (time.perf_counter() - t0) * 1000.0
         self.last_track_ms = dt_ms
         self.avg_track_ms = dt_ms if self.avg_track_ms == 0.0 else (0.85 * self.avg_track_ms + 0.15 * dt_ms)
+        self._last_frame_seq = frame_seq
 
         if not result.hand_landmarks:
             self.debouncer.update(False); self.gesture_debouncer.update("NONE"); self._euro.reset(); self._pinch_held = False
-            return HandData()
+            self._cached_hand = HandData()
+            return self._cached_hand
 
         lm = result.hand_landmarks[0]
         pts = [(int(p.x * w), int(p.y * h)) for p in lm]
@@ -530,7 +613,6 @@ class HandTracker:
         palm_norm = math.hypot(lm[9].x - lm[0].x, lm[9].y - lm[0].y)
         pinch_norm = math.hypot(thumb.x - index.x, thumb.y - index.y) * (0.16 / max(0.06, palm_norm))
         pinch_px = math.hypot((thumb.x - index.x) * w, (thumb.y - index.y) * h)
-        # Hysteresis release threshold avoids jitter drops mid-drag
         is_pinch = pinch_norm < (self.pinch_threshold * 1.28 if self._pinch_held else self.pinch_threshold)
         self._pinch_held = is_pinch
         pinch_started = self.debouncer.update(is_pinch)
@@ -538,9 +620,14 @@ class HandTracker:
         tip = self._euro.filter(self._map_cursor(index.x, index.y, w, h), self.smoothing)
         p_ctr = self._map_cursor((thumb.x + index.x) * 0.5, (thumb.y + index.y) * 0.5, w, h)
 
-        wrist = np.array([lm[0].x, lm[0].y, lm[0].z])
-        scale = float(np.linalg.norm(np.array([lm[17].x, lm[17].y, lm[17].z]) - wrist)) + 1e-6
-        open_hand = (float(np.mean([np.linalg.norm(np.array([lm[t].x, lm[t].y, lm[t].z]) - wrist) for t in (4, 8, 12, 16, 20)])) / scale) > 0.28
+        wx, wy, wz = lm[0].x, lm[0].y, lm[0].z
+        sx, sy, sz = lm[17].x - wx, lm[17].y - wy, lm[17].z - wz
+        scale = math.sqrt(sx * sx + sy * sy + sz * sz) + 1e-6
+        d_sum = 0.0
+        for ti in (4, 8, 12, 16, 20):
+            dx, dy, dz = lm[ti].x - wx, lm[ti].y - wy, lm[ti].z - wz
+            d_sum += math.sqrt(dx * dx + dy * dy + dz * dz)
+        open_hand = (d_sum / (5.0 * scale)) > 0.28
         draw_gesture = "DRAW" if (pts[8][1] < pts[6][1] and pts[12][1] >= pts[10][1] and pts[16][1] >= pts[14][1] and pts[20][1] >= pts[18][1]) else "STOP"
 
         palm_px = math.hypot(pts[17][0] - pts[0][0], pts[17][1] - pts[0][1]) + 1.0
@@ -554,7 +641,9 @@ class HandTracker:
             hands_all.append((lbl, arr))
             if lbl not in hands_map:
                 hands_map[lbl] = arr
-        return HandData(True, lm, pts, tip, p_ctr, pinch_norm, pinch_px, is_pinch, pinch_started, open_hand, draw_gesture, pose, self.gesture_debouncer.update(pose), hands_map, hands_all)
+        hand_out = HandData(True, lm, pts, tip, p_ctr, pinch_norm, pinch_px, is_pinch, pinch_started, open_hand, draw_gesture, pose, self.gesture_debouncer.update(pose), hands_map, hands_all)
+        self._cached_hand = hand_out
+        return hand_out
 
     @staticmethod
     def draw_skeleton(frame: np.ndarray, hand: HandData, bone_color=(255, 220, 40), dot_color=(245, 245, 255)):
@@ -567,9 +656,12 @@ class HandTracker:
             cv2.circle(frame, (px, py), 4, dot_color, -1, cv2.LINE_AA)
 
     def close(self):
-        if self._detector is not None:
-            det, self._detector = self._detector, None
+        self._detector = None
+        self._last_frame_seq = -1
+        self._cached_hand = None
+        for det in list(self._detectors.values()):
             try:
                 det.close()
             except Exception:
                 pass
+        self._detectors.clear()

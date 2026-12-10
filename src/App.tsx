@@ -90,23 +90,25 @@ const POWERSHELL_COMMANDS = `Expand-Archive -Path .\\combined_camera_studio.zip 
 cd .\\combined_camera_studio
 python -m venv .venv
 .\\.venv\\Scripts\\Activate.ps1
+pip install torch torchvision --index-url https://download.pytorch.org/whl/cu124
 pip install -r requirements.txt
 python main.py`;
 
 const LINE_COUNTS = [
   { project: 'Originals combined total (before integration)', physical: '3,248', code: '2,450' },
   { project: 'combined_camera_studio v4 (3 modes: Globe, Drawing, Puzzle)', physical: '1,740', code: '1,490' },
-  { project: 'combined_camera_studio v5 (Web/Bridge X-Ray Mirror, pre-refactor)', physical: '2,207', code: '1,913' },
-  { project: 'combined_camera_studio v6 (100% Native Python X-Ray Mirror, prod)', physical: '2,586', code: '2,271', strong: true },
-  { project: 'Automated tests (tests/test_studio.py, excluded from prod)', physical: '496', code: '426' },
+  { project: 'combined_camera_studio v6 (Native Python X-Ray Mirror, prod)', physical: '2,586', code: '2,271' },
+  { project: 'combined_camera_studio + YOLOv8n (pre-optimization prod)', physical: '2,959', code: '2,602' },
+  { project: 'combined_camera_studio (CUDA FP16 + Performance Pass, prod)', physical: '3,354', code: '2,974', strong: true },
+  { project: 'Automated tests (tests/test_studio.py, excluded from prod)', physical: '848', code: '733' },
 ];
 
 const BENCHMARKS = [
-  { screen: 'MENU (AR HUD + FX ON)', before: '43.66 FPS / 14.39 ms', after: '49.62 FPS / 13.44 ms', note: '1-hand 640x480 tracker' },
-  { screen: '3D_GLOBE (2-hand mode)', before: '20.81 FPS / 15.90 ms', after: '35.39 FPS / 13.81 ms', note: 'Tracked 2-hand mode' },
-  { screen: 'AIR_DRAWING', before: '46.17 FPS / 15.32 ms', after: '53.22 FPS / 13.79 ms', note: 'Tracked stroke + glow LUT' },
-  { screen: 'SELFIE_PUZZLE', before: '37.84 FPS / 14.16 ms', after: '56.53 FPS / 14.53 ms', note: 'Tracked tile board + PIP' },
-  { screen: 'XRAY_MIRROR (Native OpenCV 3D)', before: 'HTTP bridge', after: '45.54 FPS / 21.96 ms', note: 'Face + 2-hand live loop; 22.61 FPS full Demo rig' },
+  { screen: '3D_GLOBE (2-hand mode)', before: '21.33 FPS (46.88 ms)', after: '38.15 FPS (26.21 ms)', note: '+79% via patch cache & uint16 blend' },
+  { screen: 'AIR_DRAWING (Ink + Glow)', before: '36.41 FPS (27.46 ms)', after: '41.86 FPS (23.89 ms)', note: '+15% via dirty glow cache & in-place sparks' },
+  { screen: 'SELFIE_PUZZLE (Play Board)', before: '26.48 FPS (37.77 ms)', after: '35.61 FPS (28.08 ms)', note: '+34% via cached play background' },
+  { screen: 'XRAY_MIRROR (Demo Rig)', before: '15.06 FPS (66.38 ms)', after: '18.55 FPS (53.90 ms)', note: '+23% via tight ROI veil & 4-bin LUT' },
+  { screen: 'MENU + Async YOLOv8n (416p CPU)', before: '112.06 ms/infer (640p)', after: '30.34 FPS / 54.48 ms', note: '2x faster CPU infer; GPU uses CUDA FP16' },
 ];
 
 export default function App() {
@@ -211,6 +213,10 @@ export default function App() {
                 <dd className="font-mono text-slate-900">vision.py, ui_helpers.py</dd>
               </div>
               <div className="flex justify-between py-2.5">
+                <dt className="text-slate-500">YOLOv8n Object Overlay</dt>
+                <dd className="font-mono text-slate-900">object_detector.py ([O] [I] [,] [.])</dd>
+              </div>
+              <div className="flex justify-between py-2.5">
                 <dt className="text-slate-500">4 Native Studio Modes</dt>
                 <dd className="font-mono text-slate-900">modes/*.py (Single Window)</dd>
               </div>
@@ -224,7 +230,7 @@ export default function App() {
               </div>
               <div className="flex justify-between py-2.5">
                 <dt className="text-slate-500">Python Runtime Dependencies</dt>
-                <dd className="font-mono text-slate-900">opencv-python, mediapipe, numpy</dd>
+                <dd className="font-mono text-slate-900">opencv, mediapipe, numpy, ultralytics</dd>
               </div>
               <div className="flex justify-between py-2.5">
                 <dt className="text-slate-500">Licenses &amp; Notices</dt>
@@ -388,10 +394,10 @@ export default function App() {
             <table className="w-full text-left text-sm">
               <thead className="border-b border-slate-200 bg-slate-50 text-slate-600">
                 <tr>
-                  <th className="px-5 py-3 font-semibold">Screen (1280×720 Synthetic AVI, CPU)</th>
-                  <th className="px-5 py-3 font-semibold text-right">v2 Baseline</th>
-                  <th className="px-5 py-3 font-semibold text-right">v4 Measured</th>
-                  <th className="px-5 py-3 font-semibold">Note</th>
+                  <th className="px-5 py-3 font-semibold">Benchmark (1280×720 Synthetic AVI, Linux CPU)</th>
+                  <th className="px-5 py-3 font-semibold text-right">Before Pass</th>
+                  <th className="px-5 py-3 font-semibold text-right">After Pass</th>
+                  <th className="px-5 py-3 font-semibold">Optimization Note</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-200">
@@ -412,7 +418,7 @@ export default function App() {
       <footer className="border-t border-slate-200 bg-white">
         <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-4 px-6 py-6 text-xs text-slate-500">
           <span>Combined Camera Studio · MIT License · Attribution preserved in THIRD_PARTY_NOTICES.md</span>
-          <span>12/12 automated unit &amp; integration tests passed (headless synthetic 1280×720 AVI)</span>
+          <span>18/18 automated unit &amp; integration tests passed (Linux CPU + real yolov8n.pt check)</span>
         </div>
       </footer>
     </div>

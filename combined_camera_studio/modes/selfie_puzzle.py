@@ -60,6 +60,9 @@ class SelfiePuzzleMode:
         self.btn_preview = Button(PANEL_X + 35, 445, PANEL_W - 70, 42, "Preview [P]")
         self.btn_restart = Button(PANEL_X + 35, 497, PANEL_W - 70, 42, "Restart [R]")
         self.btn_new = Button(PANEL_X + 35, 549, PANEL_W - 70, 42, "New Selfie [N]")
+        self._play_bg = np.full((WIN_H, WIN_W, 3), (15, 17, 26), dtype=np.uint8)
+        glass_panel(self._play_bg, BOARD_X - 8, BOARD_Y - 8, BOARD_SPAN + 16, BOARD_SPAN + 16, 0.95, (55, 65, 95), (24, 28, 44))
+        glass_panel(self._play_bg, PANEL_X, BOARD_Y - 8, PANEL_W, BOARD_SPAN + 16, 0.92, (55, 65, 95), (22, 26, 40))
         self.reset()
 
     def reset(self):
@@ -97,10 +100,9 @@ class SelfiePuzzleMode:
         return int(row * GRID_SIZE + col) if (0 <= row < GRID_SIZE and 0 <= col < GRID_SIZE) else None
 
     def _run_capture_phase(self, frame: np.ndarray, hand: HandData, mouse, key: int):
-        clean = frame.copy()
         if key == ord("f") or (mouse.just_released and self.btn_quick.contains(mouse.pos)) or (hand.pinch_started and self.btn_quick.contains(hand.pinch_center)):
             s, cx, cy = min(WIN_W, WIN_H) - 120, WIN_W // 2, WIN_H // 2
-            self._start_puzzle(clean[cy - s // 2:cy + s // 2, cx - s // 2:cx + s // 2]); return
+            self._start_puzzle(frame[cy - s // 2:cy + s // 2, cx - s // 2:cx + s // 2].copy()); return
 
         if self.cap_state == "idle":
             if hand.is_pinching and hand.pinch_center and not self.btn_quick.contains(hand.pinch_center):
@@ -122,11 +124,11 @@ class SelfiePuzzleMode:
         elif self.cap_state == "locked" and self.locked_rect:
             x1, y1, x2, y2 = self.locked_rect
             if key in (13, 32):
-                self._start_puzzle(clean[y1:y2, x1:x2]); return
+                self._start_puzzle(frame[y1:y2, x1:x2].copy()); return
             for pt, clicked in ((hand.pinch_center, hand.pinch_started), (mouse.pos, mouse.just_released)):
                 if clicked and pt:
                     if x1 <= pt[0] <= x2 and y1 <= pt[1] <= y2:
-                        self._start_puzzle(clean[y1:y2, x1:x2]); return
+                        self._start_puzzle(frame[y1:y2, x1:x2].copy()); return
                     elif not self.btn_quick.contains(pt):
                         self.cap_state, self.locked_rect = "idle", None
 
@@ -148,7 +150,10 @@ class SelfiePuzzleMode:
         draw_pointer(frame, hand.pinch_center if hand.is_pinching else hand.index_tip, pinching=hand.is_pinching)
 
     def _run_play_phase(self, frame: np.ndarray, hand: HandData, mouse, key: int):
-        cam_pip = frame.copy()
+        pip_w, pip_h = PANEL_W - 110, int((PANEL_W - 110) * 9 / 16)
+        pip_x, pip_y = PANEL_X + (PANEL_W - pip_w) // 2, BOARD_Y + 12
+        cam_pip = cv2.resize(frame, (pip_w, pip_h), interpolation=cv2.INTER_AREA)
+
         if key == ord("r"): self._start_puzzle(self.puzzle.source_image); return
         if key == ord("n"): self.reset(); return
         if key == ord("p"): self.show_preview = not self.show_preview
@@ -181,31 +186,30 @@ class SelfiePuzzleMode:
                                               random.randint(6, 12), (random.randint(90, 255), random.randint(90, 255), random.randint(90, 255))] for _ in range(75)]
                     self.dragging_pos = self.drag_src = None
 
-        frame[:] = (15, 17, 26)
-        glass_panel(frame, BOARD_X - 8, BOARD_Y - 8, BOARD_SPAN + 16, BOARD_SPAN + 16, 0.95, (55, 65, 95), (24, 28, 44))
+        np.copyto(frame, self._play_bg)
         for pos in range(NUM_PIECES):
             if pos == self.dragging_pos:
                 continue
             x, y, w, h = self._tile_rect(pos)
             piece_idx = self.puzzle.arrangement[pos]
             frame[y:y + h, x:x + w] = self.puzzle.pieces[piece_idx]
-            cv2.rectangle(frame, (x, y), (x + w, y + h), ACCENT_GREEN if piece_idx == pos else (60, 68, 95), 2, cv2.LINE_AA)
+            cv2.rectangle(frame, (x, y), (x + w, y + h), ACCENT_GREEN if piece_idx == pos else (60, 68, 95), 2, cv2.LINE_8)
 
         if self.dragging_pos is not None and cursor is not None:
             dx = int(np.clip(cursor[0] - self.drag_offset[0], 8, WIN_W - PIECE_PX - 8))
             dy = int(np.clip(cursor[1] - self.drag_offset[1], 8, WIN_H - PIECE_PX - 8))
             frame[dy:dy + PIECE_PX, dx:dx + PIECE_PX] = self.puzzle.pieces[self.puzzle.arrangement[self.dragging_pos]]
-            cv2.rectangle(frame, (dx, dy), (dx + PIECE_PX, dy + PIECE_PX), ACCENT_CYAN, 3, cv2.LINE_AA)
+            cv2.rectangle(frame, (dx, dy), (dx + PIECE_PX, dy + PIECE_PX), ACCENT_CYAN, 3, cv2.LINE_8)
 
         if self.show_preview and self.puzzle.source_image is not None:
             frame[BOARD_Y:BOARD_Y + BOARD_SPAN, BOARD_X:BOARD_X + BOARD_SPAN] = cv2.resize(self.puzzle.source_image, (BOARD_SPAN, BOARD_SPAN))
             cv2.putText(frame, "PREVIEW", (BOARD_X + 14, BOARD_Y + 34), FONT, 0.85, (255, 255, 255), 2, cv2.LINE_AA)
 
-        glass_panel(frame, PANEL_X, BOARD_Y - 8, PANEL_W, BOARD_SPAN + 16, 0.92, (55, 65, 95), (22, 26, 40))
-        pip_w, pip_h = PANEL_W - 110, int((PANEL_W - 110) * 9 / 16)
-        pip_x, pip_y = PANEL_X + (PANEL_W - pip_w) // 2, BOARD_Y + 12
-        HandTracker.draw_skeleton(cam_pip, hand)
-        frame[pip_y:pip_y + pip_h, pip_x:pip_x + pip_w] = cv2.resize(cam_pip, (pip_w, pip_h))
+        if hand.detected and hand.landmarks:
+            pts_pip = [(int(p.x * pip_w), int(p.y * pip_h)) for p in hand.landmarks]
+            for px, py in pts_pip:
+                cv2.circle(cam_pip, (px, py), 2, (255, 220, 40), -1)
+        frame[pip_y:pip_y + pip_h, pip_x:pip_x + pip_w] = cam_pip
         cv2.rectangle(frame, (pip_x, pip_y), (pip_x + pip_w, pip_y + pip_h), ACCENT_CYAN if hand.detected else (70, 80, 110), 1)
 
         elapsed_now = self._pause_started if self.paused else (self.completion_time or time.time())

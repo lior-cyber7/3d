@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from typing import Any, Dict, List, Optional, Tuple
 import cv2, numpy as np
 from modes import AirDrawingMode, GlobeMode, SelfiePuzzleMode, XRayMirrorMode
+from object_detector import YoloObjectDetector
 from ui_helpers import ACCENT_CYAN, ACCENT_GREEN, ACCENT_ORANGE, ACCENT_PURPLE, ACCENT_RED, Button, FONT, FONT_SMALL, FPSCounter, FingertipFX, TEXT_MUTED, TEXT_PRIMARY, ToastQueue, draw_ar_hand_hud, draw_pointer, glass_panel
 from vision import CALIBRATION_PATH, CALIBRATION_PRESETS, CameraSource, DEFAULT_CALIBRATION, HandData, HandTracker, WIN_H, WIN_W, clamp_calibration, detect_available_cameras, load_calibration, normalize_camera_input, save_calibration
 
@@ -43,6 +44,11 @@ class StudioApp:
         self.screen = self.prev_screen = MODE_MENU
         self.running, self.help_open, self.last_app_fps = True, False, 0.0
         self.modes = {MODE_GLOBE: GlobeMode(), MODE_DRAW: AirDrawingMode(), MODE_PUZZLE: SelfiePuzzleMode(), MODE_XRAY: XRayMirrorMode()}
+        self.yolo = YoloObjectDetector(
+            confidence=self.cfg["yolo_confidence"],
+            enabled=self.cfg["yolo_enabled"],
+            imgsz=self.cfg["yolo_imgsz"],
+        )
         self.camera_input, self.editing_camera = init_src, False
         self.camera_preset = "droidcam_wifi" if "://" in init_src else "builtin"
         self.detected_cameras: List[Dict[str, Any]] = []
@@ -61,10 +67,14 @@ class StudioApp:
         self.btn_cal = Button(WIN_W - 445, 42, 138, 38, "Calibrate [K]")
         self.btn_settings = Button(WIN_W - 297, 42, 127, 38, "Settings [S]")
         self.btn_quit = Button(WIN_W - 160, 42, 105, 38, "Quit [Q]")
+        self.btn_yolo_menu = Button(WIN_W - 535, WIN_H - 46, 130, 32, "")
         self.btn_ar = Button(WIN_W - 395, WIN_H - 46, 120, 32, "")
         self.btn_fx = Button(WIN_W - 265, WIN_H - 46, 115, 32, "")
         self.btn_help = Button(WIN_W - 140, WIN_H - 46, 100, 32, "Help [H]")
-        self.btn_menu = Button(16, 16, 108, 36, "Menu [M]")
+        self.btn_menu = Button(16, 16, 98, 36, "Menu [M]")
+        self.btn_yolo_bar = Button(478, 16, 94, 36, "")
+        self.btn_yolo_dn, self.btn_yolo_up = Button(574, 16, 24, 36, "-"), Button(600, 16, 24, 36, "+")
+        self.btn_yolo_res = Button(626, 16, 48, 36, "416p")
 
         self.btn_mode_builtin = Button(92, 116, 224, 38, "Built-in / USB Cam")
         self.btn_mode_dc_usb = Button(328, 116, 210, 38, "DroidCam (USB)")
@@ -124,6 +134,10 @@ class StudioApp:
         self.tracker.apply_calibration(self.cfg)
         self.fx.set_enabled(self.cfg["fx_enabled"])
         self.ar_hud_enabled = self.cfg["ar_hud_enabled"]
+        self.yolo.set_confidence(self.cfg["yolo_confidence"])
+        self.yolo.set_imgsz(self.cfg["yolo_imgsz"])
+        if self.yolo.enabled != self.cfg["yolo_enabled"]:
+            self.yolo.set_enabled(self.cfg["yolo_enabled"])
         if persist:
             save_calibration(self.cfg, self.calibration_path)
 
@@ -171,6 +185,24 @@ class StudioApp:
             else:
                 self.toasts.push("Open Palm: Pause/Resume active in modes")
 
+    def _toggle_yolo(self):
+        en = self.yolo.toggle()
+        self.cfg["yolo_enabled"] = en
+        save_calibration(self.cfg, self.calibration_path)
+        self.toasts.push(f"YOLOv8n ({self.yolo.device_label}) {'ON' if en else 'OFF'}")
+
+    def _adjust_yolo_conf(self, delta: float):
+        conf = self.yolo.set_confidence(self.yolo.confidence + delta)
+        self.cfg["yolo_confidence"] = conf
+        save_calibration(self.cfg, self.calibration_path)
+        self.toasts.push(f"YOLO Confidence: {conf:.2f}")
+
+    def _cycle_yolo_imgsz(self):
+        sz = self.yolo.cycle_imgsz()
+        self.cfg["yolo_imgsz"] = sz
+        save_calibration(self.cfg, self.calibration_path)
+        self.toasts.push(f"YOLO Inference Size: {sz}x{sz}")
+
     def _draw_overlays(self, frame: np.ndarray, hand: HandData):
         if self.ar_hud_enabled:
             draw_ar_hand_hud(frame, hand)
@@ -188,8 +220,8 @@ class StudioApp:
             ("Open Palm", "Pause / Resume in active modes"),
             ("3D Globe (2 Hands)", "Both pinch: summon/move/resize | Pinch+2 fingers: spin"),
             ("X-Ray Mirror [4]", "Native 3D anatomy & hands inside Studio (M returns)"),
-            ("Keys: K / S / A / V / H", "Calibrate / Settings / AR HUD / FX / Help"),
-            ("Keys: 1-4 / M / Esc", "Open Mode / Back to Menu / Quit on Menu"),
+            ("Keys: K / S / A / V / O / I", "Calibrate / Settings / AR / FX / YOLO / Res"),
+            ("Keys: 1-4 / , . / H / M / Q", "Open Mode / YOLO Conf -+ / Help / Menu / Quit"),
         ]):
             ry = WIN_H // 2 - 106 + idx * 34
             cv2.putText(frame, k, (WIN_W // 2 - 265, ry), FONT_SMALL, 0.45, TEXT_PRIMARY, 1, cv2.LINE_AA)
@@ -221,10 +253,11 @@ class StudioApp:
             if clicked and box.contains(ptr):
                 self.switch_mode(mode_id); return
 
+        self.btn_yolo_menu.label, self.btn_yolo_menu.active = f"YOLO [O]: {'ON' if self.yolo.enabled else 'OFF'}", self.yolo.enabled
         self.btn_ar.label, self.btn_ar.active = f"AR [A]: {'ON' if self.ar_hud_enabled else 'OFF'}", self.ar_hud_enabled
         self.btn_fx.label, self.btn_fx.active = f"FX [V]: {'ON' if self.fx.enabled else 'OFF'}", self.fx.enabled
         self.btn_help.active = self.help_open
-        for b, acc in ((self.btn_ar, ACCENT_CYAN), (self.btn_fx, ACCENT_PURPLE), (self.btn_help, ACCENT_CYAN)):
+        for b, acc in ((self.btn_yolo_menu, ACCENT_GREEN), (self.btn_ar, ACCENT_CYAN), (self.btn_fx, ACCENT_PURPLE), (self.btn_help, ACCENT_CYAN)):
             b.draw(frame, hovered=b.contains(ptr) or b.contains(self.mouse.pos), accent=acc)
 
         for pt, trig in ((self.mouse.pos, self.mouse.just_released), (hand.pinch_center, hand.pinch_started)):
@@ -232,7 +265,8 @@ class StudioApp:
                 if self.btn_cal.contains(pt): self.switch_mode(MODE_CALIBRATE); return
                 if self.btn_settings.contains(pt): self.switch_mode(MODE_SETTINGS); return
                 if self.btn_quit.contains(pt): self.running = False; return
-                if self.btn_ar.contains(pt): self.cfg["ar_hud_enabled"] = not self.cfg["ar_hud_enabled"]; self._apply_cfg(True)
+                if self.btn_yolo_menu.contains(pt): self._toggle_yolo()
+                elif self.btn_ar.contains(pt): self.cfg["ar_hud_enabled"] = not self.cfg["ar_hud_enabled"]; self._apply_cfg(True)
                 elif self.btn_fx.contains(pt): self.cfg["fx_enabled"] = not self.cfg["fx_enabled"]; self._apply_cfg(True)
                 elif self.btn_help.contains(pt): self.help_open = not self.help_open
 
@@ -240,10 +274,15 @@ class StudioApp:
         elif key == ord("s"): self.switch_mode(MODE_SETTINGS)
         elif key == ord("k"): self.switch_mode(MODE_CALIBRATE)
 
-        tw, th = self.tracker.track_size
-        status = (f"App FPS:{self.last_app_fps:4.1f} | Track({tw}x{th}):{self.tracker.avg_track_ms:4.1f}ms | "
-                  f"Cam:{self.camera.stream_fps:4.1f}fps | Cal:{self.cfg['preset']} | Src:{self.camera.source_str[:18]}")
-        cv2.putText(frame, status, (52, WIN_H - 24), FONT_SMALL, 0.44, TEXT_MUTED, 1, cv2.LINE_AA)
+        if self.yolo.enabled:
+            self.yolo.draw_overlay(frame, draw_boxes=False, panel_pos=(48, 560))
+
+        cw, ch = self.camera.capture_width or WIN_W, self.camera.capture_height or WIN_H
+        ys = self.yolo.get_snapshot()
+        yinfo = f"{ys.device_label} {ys.infer_ms:.0f}ms {ys.imgsz}p c{self.yolo.confidence:.2f}" if self.yolo.enabled else f"OFF ({self.yolo.device_label})"
+        status = (f"FPS:{self.last_app_fps:4.1f} | Cam:{self.camera.stream_fps:4.1f}fps ({cw}x{ch}) | "
+                  f"MP:{self.tracker.avg_track_ms:4.1f}ms | YOLO:{yinfo}")
+        cv2.putText(frame, status[:98], (52, WIN_H - 24), FONT_SMALL, 0.41, TEXT_MUTED, 1, cv2.LINE_AA)
         HandTracker.draw_skeleton(frame, hand)
         self._draw_overlays(frame, hand)
         draw_pointer(frame, ptr, pinching=hand.is_pinching, label=hand.pose if hand.pose != "NONE" else ("PINCH" if hand.is_pinching else ""))
@@ -426,17 +465,27 @@ class StudioApp:
     def step(self, frame_override: Optional[np.ndarray] = None, key: int = -1) -> np.ndarray:
         self.last_app_fps = self.fps.tick()
         if frame_override is not None:
-            frame = cv2.resize(frame_override, (WIN_W, WIN_H)) if frame_override.shape[:2] != (WIN_H, WIN_W) else frame_override.copy()
+            cam_ok, frame_seq = True, 0
+            frame = cv2.resize(frame_override, (WIN_W, WIN_H), interpolation=cv2.INTER_AREA if frame_override.shape[1] > WIN_W else cv2.INTER_CUBIC) if frame_override.shape[:2] != (WIN_H, WIN_W) else frame_override.copy()
         else:
-            ok, cam_frame = self.camera.read_frame(flip=self.flip)
-            frame = cam_frame if (ok and cam_frame is not None) else np.full((WIN_H, WIN_W, 3), (18, 20, 30), dtype=np.uint8)
+            ok, cam_frame, frame_seq = self.camera.read_frame_with_seq(flip=self.flip)
+            cam_ok = bool(ok and cam_frame is not None)
+            frame = cam_frame if cam_ok else np.full((WIN_H, WIN_W, 3), (18, 20, 30), dtype=np.uint8)
 
         if not (self.screen == MODE_SETTINGS and self.editing_camera):
             if key == ord("q") or (key == 27 and self.screen == MODE_MENU):
                 self.running = False; self.mouse.end_frame(); return frame
             if self.screen in self.modes and key in (ord("m"), 27):
                 self.switch_mode(MODE_MENU); self.mouse.end_frame(); return frame
-            if key == ord("v"):
+            if key in (ord("o"), ord("O")):
+                self._toggle_yolo()
+            elif key in (ord("i"), ord("I")) and self.screen in (MODE_MENU, MODE_GLOBE, MODE_DRAW, MODE_PUZZLE, MODE_XRAY):
+                self._cycle_yolo_imgsz()
+            elif key in (ord(","), ord("<")):
+                self._adjust_yolo_conf(-0.05)
+            elif key in (ord("."), ord(">")):
+                self._adjust_yolo_conf(0.05)
+            elif key == ord("v"):
                 self.cfg["fx_enabled"] = not self.cfg["fx_enabled"]; self._apply_cfg(True)
                 self.toasts.push(f"Fingertip FX {'ON' if self.cfg['fx_enabled'] else 'OFF'}")
             elif key == ord("a"):
@@ -445,7 +494,10 @@ class StudioApp:
             elif key == ord("h") and self.screen != MODE_DRAW:
                 self.help_open = not self.help_open
 
-        hand = self.tracker.process(frame) if (self.camera.is_live or frame_override is not None) else HandData()
+        if self.screen not in (MODE_SETTINGS, MODE_CALIBRATE):
+            self.yolo.submit_frame(frame, camera_live=cam_ok, frame_seq=frame_seq)
+
+        hand = self.tracker.process(frame, frame_seq=frame_seq) if (self.camera.is_live or frame_override is not None) else HandData()
         if self.screen not in (MODE_SETTINGS, MODE_CALIBRATE):
             self._handle_custom_gesture(hand)
 
@@ -457,16 +509,49 @@ class StudioApp:
             self._render_calibration(frame, hand, key)
         else:
             mode = self.modes[self.screen]
-            mode.update_and_render(frame, hand, self.mouse, key)
+            if self.screen == MODE_XRAY:
+                mode.update_and_render(frame, hand, self.mouse, key, frame_seq=frame_seq)
+            else:
+                mode.update_and_render(frame, hand, self.mouse, key)
+            if self.yolo.enabled:
+                puz_play = self.screen == MODE_PUZZLE and getattr(mode, "phase", "") == "PLAY"
+                ppos = ((16, 132) if self.screen == MODE_DRAW else
+                        ((16, 210) if (self.screen == MODE_XRAY and getattr(mode, "show_data", False)) else
+                         ((732, 600) if puz_play else (16, 62))))
+                self.yolo.draw_overlay(frame, draw_boxes=not puz_play, panel_pos=ppos)
             self._draw_overlays(frame, hand)
             self.btn_menu.draw(frame, hovered=self.btn_menu.contains(self.mouse.pos) or self.btn_menu.contains(hand.pinch_center))
-            glass_panel(frame, 130, 16, 140, 36, alpha=0.68)
-            cv2.putText(frame, mode.name, (140, 40), FONT_SMALL, 0.48, ACCENT_CYAN, 1, cv2.LINE_AA)
-            glass_panel(frame, 276, 16, 236, 36, alpha=0.68, border_color=(75, 95, 130))
-            cv2.putText(frame, f"FPS:{self.last_app_fps:4.1f} | Trk:{self.tracker.avg_track_ms:4.1f}ms", (288, 40), FONT_SMALL, 0.45, TEXT_PRIMARY, 1, cv2.LINE_AA)
+            glass_panel(frame, 118, 16, 126, 36, alpha=0.68)
+            cv2.putText(frame, mode.name, (126, 40), FONT_SMALL, 0.45, ACCENT_CYAN, 1, cv2.LINE_AA)
+            glass_panel(frame, 248, 16, 226, 36, alpha=0.68, border_color=(75, 95, 130))
+            mp_ms = self.tracker.avg_track_ms + (getattr(mode, "avg_face_ms", 0.0) if self.screen == MODE_XRAY else 0.0)
+            cv2.putText(frame, f"FPS:{self.last_app_fps:4.1f}|C:{self.camera.stream_fps:4.0f}|MP:{mp_ms:4.1f}ms", (256, 40), FONT_SMALL, 0.41, TEXT_PRIMARY, 1, cv2.LINE_AA)
+            puz_cap = self.screen == MODE_PUZZLE and getattr(mode, "phase", "") == "CAPTURE"
+            by = WIN_H - 50 if puz_cap else 16
+            bx = 16 if puz_cap else 478
+            self.btn_yolo_bar.x, self.btn_yolo_bar.y = bx, by
+            self.btn_yolo_bar.label, self.btn_yolo_bar.active = f"YOLO: {'ON' if self.yolo.enabled else 'OFF'}", self.yolo.enabled
+            self.btn_yolo_bar.draw(frame, hovered=self.btn_yolo_bar.contains(self.mouse.pos) or self.btn_yolo_bar.contains(hand.pinch_center), accent=ACCENT_GREEN)
+            if self.yolo.enabled:
+                self.btn_yolo_dn.x, self.btn_yolo_dn.y = bx + 96, by
+                self.btn_yolo_up.x, self.btn_yolo_up.y = bx + 122, by
+                self.btn_yolo_res.x, self.btn_yolo_res.y = bx + 148, by
+                self.btn_yolo_res.label = f"{self.yolo.imgsz}p"
+                self.btn_yolo_dn.draw(frame, hovered=self.btn_yolo_dn.contains(self.mouse.pos) or self.btn_yolo_dn.contains(hand.pinch_center))
+                self.btn_yolo_up.draw(frame, hovered=self.btn_yolo_up.contains(self.mouse.pos) or self.btn_yolo_up.contains(hand.pinch_center))
+                self.btn_yolo_res.draw(frame, hovered=self.btn_yolo_res.contains(self.mouse.pos) or self.btn_yolo_res.contains(hand.pinch_center), accent=ACCENT_CYAN)
             for ptr, clicked in ((self.mouse.pos, self.mouse.just_released), (hand.pinch_center, hand.pinch_started)):
-                if clicked and self.btn_menu.contains(ptr):
-                    self.switch_mode(MODE_MENU); break
+                if clicked and ptr:
+                    if self.btn_menu.contains(ptr):
+                        self.switch_mode(MODE_MENU); break
+                    if self.btn_yolo_bar.contains(ptr):
+                        self._toggle_yolo(); break
+                    if self.yolo.enabled and self.btn_yolo_dn.contains(ptr):
+                        self._adjust_yolo_conf(-0.05); break
+                    if self.yolo.enabled and self.btn_yolo_up.contains(ptr):
+                        self._adjust_yolo_conf(0.05); break
+                    if self.yolo.enabled and self.btn_yolo_res.contains(ptr):
+                        self._cycle_yolo_imgsz(); break
 
         self._draw_help_overlay(frame)
         self.toasts.draw(frame, start_y=152 if self.screen == MODE_MENU else (646 if self.screen in (MODE_CALIBRATE, MODE_SETTINGS) else 72))
@@ -497,6 +582,7 @@ class StudioApp:
             self.shutdown()
 
     def shutdown(self):
+        self.yolo.close()
         self.modes[MODE_XRAY].deactivate()
         self.tracker.close()
         self.camera.release()

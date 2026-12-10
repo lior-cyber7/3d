@@ -9,6 +9,7 @@ A unified **Windows desktop Python application** combining **3D Globe**, **Air D
 ```text
 combined_camera_studio/
 ├── main.py                        # App entry point, 4-card Main Menu, Calibration [K], Settings [S]
+├── object_detector.py             # Additive YOLOv8n async object detector overlay [O] / [,] [.]
 ├── vision.py                      # Threaded camera capture + sequence bridge, HandTracker, One-Euro filter
 ├── ui_helpers.py                  # Glass HUD panels, buttons, toasts, AR Hand HUD [A], Fingertip FX [V]
 ├── modes/
@@ -34,11 +35,14 @@ combined_camera_studio/
 
 Recommended: **Python 3.11** (or 3.10) on Windows 10/11. All four modes run natively inside the single OpenCV application window with no browser, WebView2, or local HTTP server dependencies.
 
+To enable **NVIDIA GPU (GTX 1660 Super / Turing+ CUDA FP16)** acceleration for YOLOv8n, install CUDA-enabled PyTorch **before** `requirements.txt` (standard PyPI `torch` installs CPU-only on many Windows setups):
+
 ```powershell
 Expand-Archive -Path .\combined_camera_studio.zip -DestinationPath .\
 cd .\combined_camera_studio
 python -m venv .venv
 .\.venv\Scripts\Activate.ps1
+pip install torch torchvision --index-url https://download.pytorch.org/whl/cu124
 pip install -r requirements.txt
 python main.py
 ```
@@ -69,13 +73,15 @@ python main.py --camera "http://<phone-ip>:4747/video"
 | **3. Selfie Puzzle (`3`)** | Pinch-drag capture region, pinch inside to snap; Pinch-drag tiles to swap | Mouse drag crop & tile swap; `F` quick selfie; `P` preview; `R` restart; `N` new selfie |
 | **4. X-Ray Mirror (`4`)** | 1-face 478 landmarks (`jawOpen` + 13-landmark head pose pinning) + shared 2-hand 3D bone rig + fingertip X-ray lens | 100% native Python (`OpenCV` + `NumPy` + `MediaPipe`) inside the main Studio window. Toggle Skull, Brain, Muscles, Eyes, Head Outline, Hand Bones, Labels (`L`), X-Ray vs Solid shaders (`X`), Reveal modes (`Whole`/`Left`/`Right`/`Top`/`Bottom`/`Lens`), Fit sliders, Demo (`D`), Pause (`Space`), HUD (`U`), and Menu (`M`/`Esc`) |
 
-Global shortcuts: `K` Calibrate · `S` Camera Settings · `A` AR Hand HUD · `V` Fingertip FX · `H` Help · `M` / `Esc` Main Menu · `Q` Quit.
+Global shortcuts: `K` Calibrate · `S` Camera Settings · `O` YOLOv8n Object Detection (`I` `320p`/`416p`/`640p` inference size, `,`/`.` confidence `-`/`+`) · `A` AR Hand HUD · `V` Fingertip FX · `H` Help · `M` / `Esc` Main Menu · `Q` Quit.
 
 ---
 
-## Offline Execution (100% Local)
+## Offline Execution, GPU Acceleration & YOLOv8n Weights
 
-Everything required by all four modes — `assets/earth.jpg`, `assets/face_landmarker.task`, `assets/hand_landmarker.task`, and `assets/xray_meshes.npz` (BodyParts3D meshes) — is bundled locally inside `combined_camera_studio/`. After installing `requirements.txt` (`opencv-python`, `mediapipe`, `numpy`), no internet connection, browser, or WebView runtime is required at runtime.
+Everything required by the four interactive modes — `assets/earth.jpg`, `assets/face_landmarker.task`, `assets/hand_landmarker.task`, and `assets/xray_meshes.npz` (BodyParts3D meshes) — is bundled locally inside `combined_camera_studio/` with no browser, Edge WebView2, or local HTTP server needed.
+
+The optional **YOLOv8n Object Detection (`O`)** feature is disabled at startup (`yolo_enabled: false`) so there is zero launch overhead until enabled; pressing `O` (or clicking `YOLO: OFF`) lazily loads `yolov8n.pt` once (from `assets/yolov8n.pt` if present, otherwise auto-downloaded on first run by `ultralytics`) at `416x416` default inference resolution (press `I` or click `416p` to cycle `320p` / `416p` / `640p`). When PyTorch CUDA is installed on an NVIDIA GTX 1660 Super (`SM 7.5`), YOLO automatically warms up on `cuda:0` with `FP16` (`half=True`), falling back cleanly to `CUDA FP32` or `CPU` only if needed, and displays the active compute backend and `infer_ms` in the HUD.
 
 ---
 
@@ -85,7 +91,7 @@ Everything required by all four modes — `assets/earth.jpg`, `assets/face_landm
 python -m unittest discover -s tests -v
 ```
 
-*(Note: Live physical Windows Built-in webcam capture and DroidCam USB / Wi-Fi smartphone streaming have not yet been verified on physical Windows hardware; automated verification (`12/12` tests) runs headless on Linux using synthetic 1280×720 video, mocked camera probes, MediaPipe synthetic-face/hand checks, and pixel-output render tests.)*
+*(Note: Live physical Windows Built-in webcam capture, physical NVIDIA GTX 1660 Super CUDA hardware execution, and DroidCam USB / Wi-Fi smartphone streaming have not yet been verified on physical Windows hardware; automated verification (`18/18` tests, including mocked GTX 1660 Super FP16 probe/fallback, YOLO double-buffer immutability regression, `imgsz` cycling, aspect-ratio-preserving resize, detector caching, real `yolov8n.pt` COCO weights load, and bounded-memory stability checks) runs headless on Linux CPU.)*
 
 ---
 

@@ -113,43 +113,73 @@ class Controls:
 class Earth:
     """Textured shaded 3D sphere renderer adapted from chrisoh-zip/3d-globe."""
 
-    def __init__(self, tex_path: str = EARTH_TEX_PATH, mesh_res: int = 480):
+    def __init__(self, tex_path: str = EARTH_TEX_PATH, mesh_res: int = 320):
         self.texture = cv2.imread(tex_path)
         if self.texture is None:
             raise RuntimeError(f"Missing Earth texture: {tex_path}")
-        axis = np.linspace(-1.0, 1.0, mesh_res, dtype=np.float32)
+        self._default_res = int(mesh_res)
+        self._luts: Dict[int, Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]] = {}
+        self._patch_cache: Optional[Tuple[float, float, int, np.ndarray, np.ndarray]] = None
+        self._build_lut(self._default_res)
+
+    def _build_lut(self, res: int):
+        if res in self._luts:
+            return self._luts[res]
+        axis = np.linspace(-1.0, 1.0, res, dtype=np.float32)
         x, y = np.meshgrid(axis, axis)
         r2 = x * x + y * y
-        self.mask = (r2 <= 1.0).astype(np.float32)
+        mask = (r2 <= 1.0).astype(np.float32)
         z = np.sqrt(np.maximum(0.0, 1.0 - r2))
-        self.normals = np.stack([x, -y, z], axis=-1)
+        normals = np.stack([x, -y, z], axis=-1)
         light = np.array([-0.6, 0.35, 0.72], dtype=np.float32)
         light /= np.linalg.norm(light)
-        self.shade = (0.14 + 0.86 * np.clip(self.normals @ light, 0.0, 1.0))[..., None]
-        self.rim_rgb = ((1.0 - z) ** 3)[..., None] * np.array([65.0, 27.0, 5.0], dtype=np.float32)
+        shade = (0.14 + 0.86 * np.clip(normals @ light, 0.0, 1.0))[..., None]
+        rim_rgb = ((1.0 - z) ** 3)[..., None] * np.array([65.0, 27.0, 5.0], dtype=np.float32)
+        lut = (normals, mask, shade, rim_rgb)
+        self._luts[res] = lut
+        return lut
 
     def _render_patch(self, yaw: float, pitch: float, size: int) -> Tuple[np.ndarray, np.ndarray]:
+        y_q, p_q = round(float(yaw), 4), round(float(pitch), 4)
+        c = self._patch_cache
+        if c is not None and c[0] == y_q and c[1] == p_q and c[2] == size:
+            return c[3], c[4]
+
+        res = max(self._default_res, 480) if size > 400 else self._default_res
+        normals, mask, shade, rim_rgb = self._build_lut(res)
         cy, sy, cp, sp = np.cos(yaw), np.sin(yaw), np.cos(pitch), np.sin(pitch)
         rot = np.array([[cy, sy * sp, sy * cp], [0.0, cp, -sp], [-sy, cy * sp, cy * cp]], dtype=np.float32)
-        n = self.normals @ rot
+        n = normals @ rot
         th, tw = self.texture.shape[:2]
         u = ((np.arctan2(n[:, :, 0], n[:, :, 2]) / (2.0 * np.pi) + 0.5) * (tw - 1)).astype(np.float32)
         v = ((0.5 - np.arcsin(np.clip(n[:, :, 1], -1.0, 1.0)) / np.pi) * (th - 1)).astype(np.float32)
-        surface = np.clip(cv2.remap(self.texture, u, v, cv2.INTER_LINEAR, borderMode=cv2.BORDER_WRAP) * self.shade + self.rim_rgb, 0.0, 255.0).astype(np.uint8)
-        return cv2.resize(surface, (size, size)), cv2.resize(self.mask, (size, size))[..., None]
+        tex_sample = cv2.remap(self.texture, u, v, cv2.INTER_LINEAR, borderMode=cv2.BORDER_WRAP).astype(np.float32)
+        tex_sample *= shade
+        tex_sample += rim_rgb
+        np.clip(tex_sample, 0.0, 255.0, out=tex_sample)
+        surface = tex_sample.astype(np.uint8)
+        interp = cv2.INTER_AREA if size < res else cv2.INTER_LINEAR
+        globe = cv2.resize(surface, (size, size), interpolation=interp) if size != res else surface
+        alpha_f = cv2.resize(mask, (size, size), interpolation=interp) if size != res else mask
+        alpha_u16 = np.clip(np.rint(alpha_f * 256.0), 0, 256).astype(np.uint16)[..., None]
+        inv_u16 = (256 - alpha_u16)
+        premult_u16 = globe.astype(np.uint16) * alpha_u16
+        self._patch_cache = (y_q, p_q, size, premult_u16, inv_u16)
+        return premult_u16, inv_u16
 
     def render_onto(self, frame: np.ndarray, yaw: float, pitch: float, center: np.ndarray, diameter: float):
         h, w = frame.shape[:2]
         size = max(2, round(h * diameter))
-        globe, alpha = self._render_patch(yaw, pitch, size)
+        premult_u16, inv_u16 = self._render_patch(yaw, pitch, size)
         cx, cy = round(float(center[0]) * w), round(float(center[1]) * h)
         left, top = cx - size // 2, cy - size // 2
         x0, y0, x1, y1 = max(0, left), max(0, top), min(w, left + size), min(h, top + size)
         if x1 <= x0 or y1 <= y0:
             return
         sl = np.s_[y0 - top:y1 - top, x0 - left:x1 - left]
-        a = alpha[sl]
-        frame[y0:y1, x0:x1] = (globe[sl] * a + frame[y0:y1, x0:x1] * (1.0 - a)).astype(np.uint8)
+        roi = frame[y0:y1, x0:x1]
+        blended = (roi.astype(np.uint16) * inv_u16[sl] + premult_u16[sl]) >> 8
+        frame[y0:y1, x0:x1] = blended.astype(np.uint8)
 
 
 def compose(renderer: Earth, control: Controls, background: np.ndarray, hands=None) -> np.ndarray:

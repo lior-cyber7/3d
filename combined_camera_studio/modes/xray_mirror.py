@@ -19,6 +19,10 @@ SOLID_BGR = {"muscles": (60, 69, 181), "cranium": (207, 226, 233), "jaw": (207, 
              "eyes": (238, 244, 244), "cerebrum": (157, 163, 226), "hindbrain": (132, 173, 214), "hands": (207, 226, 233)}
 XRAY_GAIN = {"skin": 0.42, "muscles": 0.24, "cerebrum": 0.26, "hindbrain": 0.40, "eyes": 0.72, "cranium": 0.46, "jaw": 0.46}
 LABEL_BGR = {"skull": (255, 240, 217), "brain": (214, 194, 255), "muscles": (170, 179, 255), "eyes": (168, 243, 255), "hands": (255, 240, 217)}
+_XRAY_LUT = {
+    col: np.clip(np.arange(256, dtype=np.float32)[:, None] * (np.array(col, dtype=np.float32)[None, :] / 255.0), 0, 255).astype(np.uint8)
+    for col in set(XRAY_BGR.values())
+}
 
 
 def _persp(fov_deg: float = 63.0, aspect: float = RW / RH, near: float = 1.0, far: float = 10000.0) -> np.ndarray:
@@ -55,7 +59,9 @@ class XRayMirrorMode:
         self._glow_acc = np.zeros((RH, RW, 3), dtype=np.uint8)
         self._solid_buf = np.zeros((RH, RW, 3), dtype=np.uint8)
         self._solid_mask = np.zeros((RH, RW), dtype=np.uint8)
-        self._lens_mask = np.zeros((WIN_H, WIN_W), dtype=np.float32)
+        self._mesh_u8_buf = np.zeros((RH, RW), dtype=np.uint8)
+        self._layer_u8_buf = np.zeros((RH, RW), dtype=np.uint8)
+        self._last_face_seq = -1
         self.reset()
         self._build_ui()
 
@@ -200,13 +206,15 @@ class XRayMirrorMode:
         invw = 1.0 / np.maximum(w, 0.5)
         sx = np.clip((clip[:, 0] * invw + 1.0) * 0.5 * RW, -32, RW + 32).astype(np.int32)
         sy = np.clip((1.0 - clip[:, 1] * invw) * 0.5 * RH, -32, RH + 32).astype(np.int32)
-        ok_t = ok_v[tris[:, 0]] & ok_v[tris[:, 1]] & ok_v[tris[:, 2]]
+        t0, t1, t2 = tris[:, 0], tris[:, 1], tris[:, 2]
+        ok_t = ok_v[t0] & ok_v[t1] & ok_v[t2]
         if not np.any(ok_t):
             return None, ok_t, invw
         t_sel = tris[ok_t]
-        pts = np.stack([np.stack([sx[t_sel[:, 0]], sy[t_sel[:, 0]]], -1),
-                        np.stack([sx[t_sel[:, 1]], sy[t_sel[:, 1]]], -1),
-                        np.stack([sx[t_sel[:, 2]], sy[t_sel[:, 2]]], -1)], axis=1)
+        pts = np.empty((len(t_sel), 3, 2), dtype=np.int32)
+        pts[:, 0, 0], pts[:, 0, 1] = sx[t_sel[:, 0]], sy[t_sel[:, 0]]
+        pts[:, 1, 0], pts[:, 1, 1] = sx[t_sel[:, 1]], sy[t_sel[:, 1]]
+        pts[:, 2, 0], pts[:, 2, 1] = sx[t_sel[:, 2]], sy[t_sel[:, 2]]
         return pts, ok_t, w
 
     def _draw_xray_mesh(self, verts: np.ndarray, tris: np.ndarray, tnorm: np.ndarray, MVP: np.ndarray, rot3: np.ndarray, col_bgr: Tuple[int, int, int], gain: float, ortho: bool = False, fade: bool = False):
@@ -215,19 +223,16 @@ class XRayMirrorMode:
         if ortho:
             sx = np.clip(verts[:, 0], -32, RW + 32).astype(np.int32)
             sy = np.clip(RH - verts[:, 1], -32, RH + 32).astype(np.int32)
-            pts = np.stack([np.stack([sx[tris[:, 0]], sy[tris[:, 0]]], -1),
-                            np.stack([sx[tris[:, 1]], sy[tris[:, 1]]], -1),
-                            np.stack([sx[tris[:, 2]], sy[tris[:, 2]]], -1)], axis=1)
+            pts = np.empty((len(tris), 3, 2), dtype=np.int32)
+            pts[:, 0, 0], pts[:, 0, 1] = sx[tris[:, 0]], sy[tris[:, 0]]
+            pts[:, 1, 0], pts[:, 1, 1] = sx[tris[:, 1]], sy[tris[:, 1]]
+            pts[:, 2, 0], pts[:, 2, 1] = sx[tris[:, 2]], sy[tris[:, 2]]
             ok_t = np.ones(len(tris), dtype=bool)
         else:
             pts, ok_t, _ = self._project_pts(verts, tris, MVP)
             if pts is None:
                 return
-        x0, x1 = max(0, int(pts[:, :, 0].min())), min(RW, int(pts[:, :, 0].max()) + 1)
-        y0, y1 = max(0, int(pts[:, :, 1].min())), min(RH, int(pts[:, :, 1].max()) + 1)
-        if x1 <= x0 or y1 <= y0:
-            return
-        pts_loc = pts - np.array([x0, y0], dtype=np.int32)
+
         vn = tnorm[ok_t] @ rot3.T
         rim = np.power(np.clip(1.0 - np.abs(vn[:, 2]), 0.0, 1.0), 2.1)
         alpha = np.clip((0.025 + 0.92 * rim) * gain, 0.0, 0.92)
@@ -236,19 +241,38 @@ class XRayMirrorMode:
             ym = (verts[t_sel[:, 0], 1] + verts[t_sel[:, 1], 1] + verts[t_sel[:, 2], 1]) * (1.0 / 3.0)
             ft = np.clip((ym + 12.4) / 3.2, 0.0, 1.0)
             alpha *= ft * ft * (3.0 - 2.0 * ft)
-        bins = np.clip((alpha * 10.0).astype(np.int32), 0, 9)
+
+        vis = alpha >= 0.04
+        if not np.any(vis):
+            return
+        pts = pts[vis]
+        alpha = alpha[vis]
+
+        x0, x1 = max(0, int(pts[:, :, 0].min())), min(RW, int(pts[:, :, 0].max()) + 1)
+        y0, y1 = max(0, int(pts[:, :, 1].min())), min(RH, int(pts[:, :, 1].max()) + 1)
+        if x1 <= x0 or y1 <= y0:
+            return
+        pts_loc = pts - np.array([x0, y0], dtype=np.int32)
+        bins = np.clip((alpha * 4.0).astype(np.int32), 0, 3)
         rw, rh = x1 - x0, y1 - y0
-        mesh_u8 = np.zeros((rh, rw), dtype=np.uint8)
-        layer = np.zeros((rh, rw), dtype=np.uint8)
-        for b in range(10):
+        mesh_u8 = self._mesh_u8_buf[:rh, :rw]
+        layer = self._layer_u8_buf[:rh, :rw]
+        mesh_u8.fill(0)
+        for b in range(4):
             sel = np.flatnonzero(bins == b)
             if len(sel):
                 layer.fill(0)
-                cv2.fillPoly(layer, [p for p in pts_loc[sel]], int((b + 0.5) * 24))
+                cv2.fillPoly(layer, pts_loc[sel], int((b + 0.5) * 60))
                 cv2.add(mesh_u8, layer, dst=mesh_u8)
+        lut = _XRAY_LUT.get(col_bgr)
+        tinted = lut[mesh_u8] if lut is not None else cv2.merge([
+            cv2.multiply(mesh_u8, col_bgr[0] / 255.0),
+            cv2.multiply(mesh_u8, col_bgr[1] / 255.0),
+            cv2.multiply(mesh_u8, col_bgr[2] / 255.0),
+        ])
         roi = self._glow_acc[y0:y1, x0:x1]
-        tinted = cv2.merge([cv2.multiply(mesh_u8, col_bgr[0] / 255.0), cv2.multiply(mesh_u8, col_bgr[1] / 255.0), cv2.multiply(mesh_u8, col_bgr[2] / 255.0)])
         cv2.add(roi, tinted, dst=roi)
+        return x0, y0, x1, y1
 
     def _hand_world_meshes(self, lms: np.ndarray, is_right: bool, idx_slot: int) -> Optional[Tuple[np.ndarray, np.ndarray, np.ndarray]]:
         if "hand_palm" not in self._meshes:
@@ -468,7 +492,7 @@ class XRayMirrorMode:
         self.layers["eyes"] = pk != "brain"
         self.layers["outline"] = True
 
-    def update_and_render(self, frame: np.ndarray, hand: Any, mouse: Any, key: int) -> np.ndarray:
+    def update_and_render(self, frame: np.ndarray, hand: Any, mouse: Any, key: int, frame_seq: int = 0) -> np.ndarray:
         self._ensure_assets()
         now = time.perf_counter()
         active_hands: List[Tuple[str, np.ndarray]] = list(getattr(hand, "hands_list", []) or (list(hand.hands_by_label.items()) if getattr(hand, "hands_by_label", None) else []))
@@ -483,7 +507,7 @@ class XRayMirrorMode:
             c, k = base[9], 0.0021 * RH / RW * (4.0 / 3.0)
             dh = np.column_stack([0.22 - (base[:, 0] - c[0]) * k, 0.56 + (base[:, 2] - c[2]) * k * (RW / RH), (base[:, 1] - c[1]) * k]).astype(np.float32)
             active_hands = [("Right", dh)]
-        elif not self.paused and self._face_det is not None:
+        elif not self.paused and self._face_det is not None and (frame_seq <= 0 or frame_seq != self._last_face_seq):
             t0 = time.perf_counter()
             small = cv2.resize(frame, (480, 270), interpolation=cv2.INTER_LINEAR)
             rgb = cv2.cvtColor(small, cv2.COLOR_BGR2RGB)
@@ -491,6 +515,7 @@ class XRayMirrorMode:
             res = self._face_det.detect_for_video(mp.Image(image_format=mp.ImageFormat.SRGB, data=rgb), self._face_ts_ms)
             self.last_face_ms = (time.perf_counter() - t0) * 1000.0
             self.avg_face_ms = self.last_face_ms if self.avg_face_ms == 0.0 else (0.85 * self.avg_face_ms + 0.15 * self.last_face_ms)
+            self._last_face_seq = frame_seq
             if res.face_landmarks and res.facial_transformation_matrixes:
                 lms_arr = np.array([(p.x, p.y, p.z) for p in res.face_landmarks[0]], dtype=np.float32)
                 jaw = 0.0
@@ -520,7 +545,7 @@ class XRayMirrorMode:
                     ym = (sv[t_sel[:, 0], 1] + sv[t_sel[:, 1], 1] + sv[t_sel[:, 2], 1]) * (1.0 / 3.0)
                     keep = ym > -11.5
                     if np.any(keep):
-                        cv2.fillPoly(self._veil_mask, [p for p in pts[keep]], 255)
+                        cv2.fillPoly(self._veil_mask, pts[keep], 255)
             for _, h_lms in (active_hands[:2] if self.layers["hands"] else ()):
                 hp = np.column_stack([h_lms[:, 0] * RW, h_lms[:, 1] * RH]).astype(np.int32)
                 dw = max(6, int(math.hypot(hp[5, 0] - hp[17, 0], hp[5, 1] - hp[17, 1]) * 0.36))
@@ -529,11 +554,19 @@ class XRayMirrorMode:
                     cv2.polylines(self._veil_mask, [hp[list(chain)]], False, 255, dw, cv2.LINE_AA)
 
             veil_strength = max(0.0, 1.0 - self.real) * 0.90
-            if veil_strength > 0.02 and np.any(self._veil_mask):
-                vm_big = cv2.resize(cv2.GaussianBlur(self._veil_mask, (15, 15), 0), (WIN_W, WIN_H), interpolation=cv2.INTER_LINEAR)
-                nz = vm_big > 4
-                alpha_m = (vm_big[nz].astype(np.float32) * (veil_strength / 255.0))[:, None]
-                frame[nz] = (frame[nz].astype(np.float32) * (1.0 - alpha_m) + np.array([4.0, 7.0, 13.0], np.float32) * alpha_m).astype(np.uint8)
+            if veil_strength > 0.02:
+                vx, vy, vw, vh = cv2.boundingRect(self._veil_mask)
+                if vw > 0 and vh > 0:
+                    vx0, vy0 = max(0, vx - 8), max(0, vy - 8)
+                    vx1, vy1 = min(RW, vx + vw + 8), min(RH, vy + vh + 8)
+                    fx0, fy0, fx1, fy1 = vx0 * 2, vy0 * 2, min(WIN_W, vx1 * 2), min(WIN_H, vy1 * 2)
+                    blur_roi = cv2.GaussianBlur(self._veil_mask[vy0:vy1, vx0:vx1], (15, 15), 0)
+                    vm_roi = cv2.resize(blur_roi, (fx1 - fx0, fy1 - fy0), interpolation=cv2.INTER_LINEAR)
+                    a_u16 = np.clip(np.rint(vm_roi.astype(np.float32) * (veil_strength * (256.0 / 255.0))), 0, 256).astype(np.uint16)[..., None]
+                    inv_u16 = 256 - a_u16
+                    roi_f = frame[fy0:fy1, fx0:fx1]
+                    veil_tint = np.array([4, 7, 13], dtype=np.uint16) * a_u16
+                    frame[fy0:fy1, fx0:fx1] = ((roi_f.astype(np.uint16) * inv_u16 + veil_tint) >> 8).astype(np.uint8)
 
             rot3 = MV[:3, :3]
             heavy = int(self.layers["skull"]) + int(self.layers["brain"]) + int(self.layers["muscles"])
@@ -541,7 +574,7 @@ class XRayMirrorMode:
             eye3 = np.eye(3, dtype=np.float32)
 
             if self.style == "xray":
-                self._glow_acc.fill(0)
+                gx0, gy0, gx1, gy1 = RW, RH, 0, 0
                 if self.head_found:
                     for nm, ly, is_fade in (("skin", "outline", True), ("muscles", "muscles", False), ("cranium", "skull", False),
                                             ("jaw", "skull", False), ("eyes", "eyes", False), ("cerebrum", "brain", False), ("hindbrain", "brain", False)):
@@ -550,11 +583,25 @@ class XRayMirrorMode:
                         vh, th, nh, _ = self._head_tri_transform(nm, v, t, tn)
                         th, nh = self._apply_clip(vh, th, nh, clip_on, cvec, cw)
                         g = self.bright * XRAY_GAIN[nm] * (1.0 if ly == "outline" else share)
-                        self._draw_xray_mesh(vh, th, nh, MVP, rot3, XRAY_BGR[nm], g, ortho=False, fade=is_fade)
+                        bb = self._draw_xray_mesh(vh, th, nh, MVP, rot3, XRAY_BGR[nm], g, ortho=False, fade=is_fade)
+                        if bb is not None:
+                            gx0, gy0 = min(gx0, bb[0]), min(gy0, bb[1])
+                            gx1, gy1 = max(gx1, bb[2]), max(gy1, bb[3])
                 for hv, ht, hn in hand_rigs:
-                    self._draw_xray_mesh(hv, ht, hn, MVP, eye3, XRAY_BGR["hands"], self.bright * 1.15, ortho=True)
-                up_glow = cv2.resize(cv2.GaussianBlur(self._glow_acc, (3, 3), 0), (WIN_W, WIN_H), interpolation=cv2.INTER_LINEAR)
-                cv2.add(frame, up_glow, dst=frame)
+                    bb = self._draw_xray_mesh(hv, ht, hn, MVP, eye3, XRAY_BGR["hands"], self.bright * 1.15, ortho=True)
+                    if bb is not None:
+                        gx0, gy0 = min(gx0, bb[0]), min(gy0, bb[1])
+                        gx1, gy1 = max(gx1, bb[2]), max(gy1, bb[3])
+                if gx1 > gx0 and gy1 > gy0:
+                    gx0, gy0 = max(0, gx0 - 2), max(0, gy0 - 2)
+                    gx1, gy1 = min(RW, gx1 + 2), min(RH, gy1 + 2)
+                    fx0, fy0, fx1, fy1 = gx0 * 2, gy0 * 2, min(WIN_W, gx1 * 2), min(WIN_H, gy1 * 2)
+                    glow_sub = self._glow_acc[gy0:gy1, gx0:gx1]
+                    glow_roi = cv2.GaussianBlur(glow_sub, (3, 3), 0)
+                    up_glow = cv2.resize(glow_roi, (fx1 - fx0, fy1 - fy0), interpolation=cv2.INTER_LINEAR)
+                    f_roi = frame[fy0:fy1, fx0:fx1]
+                    cv2.add(f_roi, up_glow, dst=f_roi)
+                    glow_sub.fill(0)
             else:
                 self._solid_buf.fill(0); self._solid_mask.fill(0)
                 solid_items = []
@@ -568,12 +615,16 @@ class XRayMirrorMode:
                 for hv, ht, hn in hand_rigs:
                     solid_items.append((hv, ht, hn, eye3, SOLID_BGR["hands"], True))
                 self._draw_solid_pass(solid_items, self.bright)
-                if np.any(self._solid_mask):
-                    sb_up = cv2.resize(self._solid_buf, (WIN_W, WIN_H), interpolation=cv2.INTER_LINEAR)
-                    sm_up = cv2.resize(self._solid_mask, (WIN_W, WIN_H), interpolation=cv2.INTER_LINEAR)
-                    nz = sm_up > 60
+                sx, sy, sw, sh = cv2.boundingRect(self._solid_mask)
+                if sw > 0 and sh > 0:
+                    fx0, fy0, fx1, fy1 = sx * 2, sy * 2, min(WIN_W, (sx + sw) * 2), min(WIN_H, (sy + sh) * 2)
+                    sb_up = cv2.resize(self._solid_buf[sy:sy + sh, sx:sx + sw], (fx1 - fx0, fy1 - fy0), interpolation=cv2.INTER_LINEAR)
+                    sm_up = cv2.resize(self._solid_mask[sy:sy + sh, sx:sx + sw], (fx1 - fx0, fy1 - fy0), interpolation=cv2.INTER_LINEAR)
                     op = max(0.25, 1.0 - self.real * 0.65)
-                    frame[nz] = (frame[nz].astype(np.float32) * (1.0 - op) + sb_up[nz].astype(np.float32) * op).astype(np.uint8)
+                    a_u16 = np.clip(np.rint(sm_up.astype(np.float32) * (op * (256.0 / 255.0))), 0, 256).astype(np.uint16)[..., None]
+                    inv_u16 = 256 - a_u16
+                    roi_f = frame[fy0:fy1, fx0:fx1]
+                    frame[fy0:fy1, fx0:fx1] = ((roi_f.astype(np.uint16) * inv_u16 + sb_up.astype(np.uint16) * a_u16) >> 8).astype(np.uint8)
 
             lens_xy_r: Optional[Tuple[int, int, int]] = None
             if orig_frame is not None:
@@ -582,10 +633,17 @@ class XRayMirrorMode:
                 elif self._face_pts is not None: cx, cy = int(self._face_pts[1, 0] * WIN_W), int(self._face_pts[1, 1] * WIN_H)
                 elif mouse.pos != (0, 0): cx, cy = mouse.pos
                 else: cx, cy = WIN_W // 2, WIN_H // 2
-                self._lens_mask.fill(0.0)
-                cv2.circle(self._lens_mask, (cx, cy), rad, 1.0, -1, cv2.LINE_AA)
-                lm = cv2.GaussianBlur(self._lens_mask, (31, 31), 0)[:, :, None]
-                frame[:] = (orig_frame.astype(np.float32) * (1.0 - lm) + frame.astype(np.float32) * lm).astype(np.uint8)
+                pad = rad + 18
+                lx0, ly0, lx1, ly1 = max(0, cx - pad), max(0, cy - pad), min(WIN_W, cx + pad), min(WIN_H, cy + pad)
+                if lx1 > lx0 and ly1 > ly0:
+                    patch_m = np.zeros((ly1 - ly0, lx1 - lx0), dtype=np.uint8)
+                    cv2.circle(patch_m, (cx - lx0, cy - ly0), rad, 255, -1, cv2.LINE_AA)
+                    patch_blur = cv2.GaussianBlur(patch_m, (31, 31), 0)
+                    a_u16 = (patch_blur.astype(np.uint16) * 256 // 255)[..., None]
+                    inv_u16 = 256 - a_u16
+                    blended = (orig_frame[ly0:ly1, lx0:lx1].astype(np.uint16) * inv_u16 + frame[ly0:ly1, lx0:lx1].astype(np.uint16) * a_u16) >> 8
+                    orig_frame[ly0:ly1, lx0:lx1] = blended.astype(np.uint8)
+                    np.copyto(frame, orig_frame)
                 cv2.circle(frame, (cx, cy), rad, ACCENT_CYAN, 2, cv2.LINE_AA)
                 lens_xy_r = (cx, cy, rad)
 
