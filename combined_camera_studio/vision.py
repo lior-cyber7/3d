@@ -30,12 +30,14 @@ DEFAULT_CALIBRATION: Dict[str, Any] = {
     "gesture_pause": True, "gesture_thumbs": True, "gesture_peace": True,
     "thumbs_phrase": "Great! Action confirmed!",
     "camera_source": "", "last_droidcam_url": "",
-    "yolo_enabled": False, "yolo_confidence": 0.45, "yolo_imgsz": 416,
+    "yolo_enabled": False, "yolo_model": "yolov8m.pt",
+    "yolo_confidence": 0.45, "yolo_iou": 0.45, "yolo_imgsz": 640,
 }
 _NUM_BOUNDS = {
     "sensitivity": (0.70, 1.60, 2), "usable_area": (0.60, 1.00, 2),
     "pinch_threshold": (0.030, 0.095, 3), "smoothing": (0.00, 0.85, 2),
     "confidence": (0.40, 0.90, 2), "yolo_confidence": (0.15, 0.90, 2),
+    "yolo_iou": (0.20, 0.85, 2),
 }
 
 
@@ -47,11 +49,12 @@ def clamp_calibration(raw: Dict[str, Any]) -> Dict[str, Any]:
         cfg[k] = round(float(np.clip(cfg[k], lo, hi)), dec)
     cfg["stability_frames"] = int(np.clip(int(cfg["stability_frames"]), 1, 5))
     try:
-        cfg["yolo_imgsz"] = min((320, 416, 640), key=lambda v: abs(v - int(cfg.get("yolo_imgsz", 416))))
+        cfg["yolo_imgsz"] = min((416, 640, 768), key=lambda v: abs(v - int(cfg.get("yolo_imgsz", 640))))
     except Exception:
-        cfg["yolo_imgsz"] = 416
+        cfg["yolo_imgsz"] = 640
     for k in ("fx_enabled", "ar_hud_enabled", "gesture_pause", "gesture_thumbs", "gesture_peace", "yolo_enabled"):
         cfg[k] = bool(cfg[k])
+    cfg["yolo_model"] = str(cfg.get("yolo_model") or "yolov8m.pt").strip()[:120] or "yolov8m.pt"
     cfg["thumbs_phrase"] = str(cfg.get("thumbs_phrase") or DEFAULT_CALIBRATION["thumbs_phrase"])[:48]
     cfg["camera_source"] = str(cfg.get("camera_source") or "")[:120]
     cfg["last_droidcam_url"] = str(cfg.get("last_droidcam_url") or "")[:120]

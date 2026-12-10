@@ -14,7 +14,7 @@ A unified **Windows Desktop Python Application** that integrates four interactiv
 | **4. X-Ray Mirror (`4`)** | Native Python (`OpenCV` + `NumPy`) 3D X-Ray Fresnel & Solid anatomical skull, jaw, brain, muscles, eyes & 2-hand bone rig rendered inside the main Studio window | 478-point Face Landmarker (`jawOpen` + head pinning) + shared 2-hand skeleton + fingertip X-ray lens | 100% native (zero browser/WebView); Layers, Labels (`L`), Shader (`X`), Lens/Cut (`T`/`B`), Fit sliders, Demo (`D`), HUD (`U`), and `M`/`Esc` Menu |
 | **Calibrate (`K`)** | Live camera ROI box, pinch meter, One-Euro cursor smoothing, Low / Balanced / High presets | Pinch sliders, toggles & preset buttons | Mouse click + `Esc` to save & return |
 | **Settings (`S`)** | Auto-detect Built-in/USB webcams & DroidCam (USB Client), or enter DroidCam Wi-Fi (`IP:4747`) / RTSP URL, Mirror Flip & Hand Confidence | Pinch or mouse click presets & slots | Saves choice cleanly across all 4 modes; `Esc` back |
-| **YOLOv8n Detection (`O`)** | Optional async COCO object detection overlay (80 classes, boxes, `%` confidence, per-class counts, `CUDA FP16` / `CPU` status & live `infer_ms`) | `O` / `YOLO [O]` toggles; `I` cycles `320p`/`416p`/`640p`; `,` `.` confidence (`0.15`–`0.90`) | Lazy single-load & warmup on shared camera frame with sequence dedup |
+| **YOLOv8m Detection (`O`)** | Optional async COCO object detection overlay (80 classes, boxes, `%` confidence, per-class counts, IoU NMS `0.45`, `CUDA FP16` / `CPU` status & `infer_ms`) | `O` / `YOLO [O]` toggles; `I` cycles `416p`/`640p`/`768p`; `,` `.` confidence (`0.15`–`0.90`) | Lazy single-load & warmup (`yolov8m.pt` default) on shared camera frame with sequence dedup |
 
 ---
 
@@ -25,7 +25,7 @@ A unified **Windows Desktop Python Application** that integrates four interactiv
 ├── README.md                              # Repository overview & setup guide
 ├── combined_camera_studio/                # Main Python desktop application
 │   ├── main.py                            # 4-card Main Menu, Calibration [K], Settings [S]
-│   ├── object_detector.py                 # Optional async YOLOv8n object detector overlay [O]
+│   ├── object_detector.py                 # Optional async YOLOv8m object detector overlay [O]
 │   ├── vision.py                          # Threaded camera capture, HandTracker, One-Euro filter
 │   ├── ui_helpers.py                      # Glass panels, buttons, toasts, AR Hand HUD, Fingertip FX
 │   ├── modes/
@@ -39,12 +39,12 @@ A unified **Windows Desktop Python Application** that integrates four interactiv
 │   │   ├── hand_landmarker.task           # Bundled MediaPipe Hand Landmarker model
 │   │   └── xray_meshes.npz                # Packed BodyParts3D 3D anatomical meshes & metadata
 │   ├── tests/
-│   │   └── test_studio.py                 # Automated unit & integration tests (18/18 passing)
+│   │   └── test_studio.py                 # Automated unit & integration tests (19/19 passing)
 │   ├── requirements.txt                   # opencv-python, mediapipe, numpy, ultralytics
 │   ├── LICENSE
 │   └── THIRD_PARTY_NOTICES.md
 ├── public/
-│   └── combined_camera_studio.zip         # Distributable Windows desktop package (9.5 MB)
+│   └── combined_camera_studio.zip         # Distributable Windows desktop package (10.0 MB)
 └── src/                                   # Web portal for download & documentation
 ```
 
@@ -52,7 +52,7 @@ A unified **Windows Desktop Python Application** that integrates four interactiv
 
 ## Quick Start (Windows PowerShell — Python 3.11 / 3.10)
 
-Install CUDA 12.4 PyTorch (`cu124`) first so Windows GPUs such as **NVIDIA GTX 1660 Super** run YOLOv8n on CUDA (`FP16`) instead of CPU:
+Install CUDA 12.4 PyTorch (`cu124`) first so Windows GPUs such as **NVIDIA GeForce RTX 4050 Laptop GPU** run YOLOv8m on CUDA (`FP16`) instead of CPU:
 
 ```powershell
 Expand-Archive -Path .\combined_camera_studio.zip -DestinationPath .\
@@ -62,6 +62,12 @@ python -m venv .venv
 pip install torch torchvision --index-url https://download.pytorch.org/whl/cu124
 pip install -r requirements.txt
 python main.py
+```
+
+Optional one-time model pre-fetch (`~49.7 MB` download, auto-cached by Ultralytics):
+
+```powershell
+python -c "from ultralytics import YOLO; YOLO('yolov8m.pt')"
 ```
 
 Launch directly with a camera index or DroidCam Wi-Fi stream URL, or switch sources anytime in **Settings (`S`)** (supports **Built-in / USB Webcam**, **DroidCam USB**, and **DroidCam Wi-Fi** across all 4 modes):
@@ -75,8 +81,8 @@ python main.py --camera "http://<phone-ip>:4747/video"
 
 ## Offline Execution & Verification Notes
 
-- **100% Native & Offline Core**: All 3D textures, BodyParts3D geometry (`assets/xray_meshes.npz`), and MediaPipe `.task` models are bundled locally and rendered directly in Python/OpenCV—no browser, Edge WebView2, `pywebview`, Three.js, or internet connection required. When enabling optional **YOLOv8n Object Detection (`O`)**, `ultralytics` loads `assets/yolov8n.pt` if present or auto-downloads `yolov8n.pt` (6.2 MB) once on first use at `416p` default inference resolution (`I` cycles `320p` / `416p` / `640p`).
-- **Verification Scope**: Automated unit & integration tests (`18/18`), real `yolov8n.pt` COCO inference benchmarks, concurrent StudioApp + MediaPipe checks, aspect-ratio-preserving camera scaling, and bounded-memory stability checks passed on Linux CPU; live Windows DirectShow webcam capture, physical NVIDIA GTX 1660 Super CUDA GPU hardware execution, and DroidCam USB/Wi-Fi phone hardware have **not** yet been verified on physical Windows hardware.
+- **100% Native & Offline Core**: All 3D textures, BodyParts3D geometry (`assets/xray_meshes.npz`), and MediaPipe `.task` models are bundled locally and rendered directly in Python/OpenCV—no browser, Edge WebView2, `pywebview`, Three.js, or internet connection required. When enabling optional **YOLOv8m Object Detection (`O`)**, `ultralytics` loads cached `yolov8m.pt` (from `assets/yolov8m.pt`, working dir, or Ultralytics cache; auto-downloaded once on first use if absent) at `640p` default inference resolution (`I` cycles `416p` / `640p` / `768p`).
+- **Verification Scope**: Automated unit & integration tests (`19/19`), real `yolov8m.pt` & `yolov8n.pt` COCO inference benchmarks, concurrent StudioApp + MediaPipe checks, aspect-ratio-preserving camera scaling, and bounded-memory stability checks passed on Linux CPU; live Windows DirectShow webcam capture, physical NVIDIA RTX 4050 Laptop GPU CUDA hardware execution, and DroidCam USB/Wi-Fi phone hardware have **not** yet been verified on physical Windows hardware.
 
 ---
 

@@ -1,5 +1,6 @@
-"""Optimized additive YOLOv8n (Nano) detector with CUDA FP16 auto-selection, warmup, and non-blocking latest-frame worker."""
+"""Additive YOLOv8m object detector with CUDA FP16 auto-selection, configurable IoU NMS, and double-buffered async worker."""
 
+import inspect
 import os
 import threading
 import time
@@ -14,9 +15,10 @@ from ui_helpers import (
 )
 from vision import ROOT_DIR
 
-DEFAULT_WEIGHTS = "yolov8n.pt"
-ASSETS_WEIGHTS = os.path.join(ROOT_DIR, "assets", "yolov8n.pt")
-VALID_IMGSZ = (320, 416, 640)
+DEFAULT_WEIGHTS = "yolov8m.pt"
+ASSETS_DIR = os.path.join(ROOT_DIR, "assets")
+ASSETS_WEIGHTS = os.path.join(ASSETS_DIR, DEFAULT_WEIGHTS)
+VALID_IMGSZ = (416, 640, 768)
 _CLASS_PALETTE = (
     (255, 220, 40), (90, 230, 120), (60, 165, 255),
     (240, 110, 220), (140, 235, 255), (255, 160, 90),
@@ -41,14 +43,33 @@ class YoloSnapshot:
     device: str = "cpu"
     device_label: str = "CPU"
     fp16: bool = False
-    imgsz: int = 416
+    imgsz: int = 640
+    iou: float = 0.45
+    model_name: str = "YOLOv8m"
     status: str = "Disabled"
     error: str = ""
 
 
 def _short_gpu_name(raw_name: str) -> str:
-    name = (raw_name or "CUDA GPU").replace("NVIDIA ", "").replace("GeForce ", "").strip()
+    name = (
+        (raw_name or "CUDA GPU")
+        .replace("NVIDIA ", "")
+        .replace("GeForce ", "")
+        .replace(" Laptop GPU", " Laptop")
+        .replace(" GPU", "")
+        .strip()
+    )
     return name[:18]
+
+
+def format_model_name(weights_path: str) -> str:
+    base = os.path.splitext(os.path.basename(weights_path or DEFAULT_WEIGHTS))[0]
+    low = base.lower()
+    if low.startswith("yolov8"):
+        return "YOLOv8" + base[6:]
+    if low.startswith("yolo"):
+        return "YOLO" + base[4:]
+    return (base or "YOLOv8m")[:16]
 
 
 def probe_compute_backend() -> Dict[str, Any]:
@@ -74,7 +95,7 @@ def probe_compute_backend() -> Dict[str, Any]:
                     gpu_name = str(cuda_mod.get_device_name(0))
                 if hasattr(cuda_mod, "get_device_capability"):
                     major, minor = cuda_mod.get_device_capability(0)
-                    fp16 = (major, minor) >= (7, 0)  # Turing (GTX 1660 Super SM 7.5) and newer support native FP16
+                    fp16 = (major, minor) >= (7, 0)  # Volta/Turing/Ada (RTX 4050 SM 8.9) support native FP16
             except Exception:
                 pass
             info.update({
@@ -97,21 +118,37 @@ def select_yolo_device() -> str:
 
 
 def _resolve_weights_path(weights_path: Optional[str]) -> str:
-    if weights_path:
-        return weights_path
-    return ASSETS_WEIGHTS if os.path.isfile(ASSETS_WEIGHTS) else DEFAULT_WEIGHTS
+    spec = (weights_path or "").strip() or DEFAULT_WEIGHTS
+    if os.path.isabs(spec) or os.sep in spec or "/" in spec:
+        return spec
+    in_assets = os.path.join(ASSETS_DIR, spec)
+    if os.path.isfile(in_assets):
+        return in_assets
+    in_root = os.path.join(ROOT_DIR, spec)
+    if os.path.isfile(in_root):
+        return in_root
+    return spec  # Let Ultralytics official loader use/auto-download cached weights
 
 
 def _norm_imgsz(sz: int) -> int:
     try:
         val = int(sz)
     except Exception:
-        return 416
+        return 640
     return min(VALID_IMGSZ, key=lambda v: abs(v - val))
 
 
+def _release_cuda_cache():
+    try:
+        import torch
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
+    except Exception:
+        pass
+
+
 class YoloObjectDetector:
-    """Lazy, single-load, warmed-up, non-blocking YOLOv8n detector reusing Studio frames."""
+    """Lazy, single-load, warmed-up, double-buffered YOLOv8m detector reusing Studio frames."""
 
     def __init__(
         self,
@@ -119,11 +156,15 @@ class YoloObjectDetector:
         confidence: float = 0.45,
         enabled: bool = False,
         min_interval_sec: Optional[float] = None,
-        imgsz: int = 416,
+        imgsz: int = 640,
+        iou: float = 0.45,
         model_factory: Optional[Callable[[str], Any]] = None,
     ):
+        self.configured_weights = (weights_path or "").strip() or DEFAULT_WEIGHTS
         self.weights_path = _resolve_weights_path(weights_path)
+        self.model_name = format_model_name(self.weights_path)
         self.confidence = float(np.clip(confidence, 0.15, 0.90))
+        self.iou = float(np.clip(iou, 0.20, 0.85))
         self.imgsz = _norm_imgsz(imgsz)
         self._model_factory = model_factory
 
@@ -138,6 +179,7 @@ class YoloObjectDetector:
 
         self.enabled = bool(enabled)
         self._model = None
+        self._loaded_weights_path: Optional[str] = None
         self._load_attempted = False
         self._lock = threading.Lock()
         self._cond = threading.Condition(self._lock)
@@ -157,6 +199,8 @@ class YoloObjectDetector:
             device_label=self.device_label,
             fp16=self.use_fp16,
             imgsz=self.imgsz,
+            iou=self.iou,
+            model_name=self.model_name,
             status="Enabled" if self.enabled else "Disabled",
         )
 
@@ -168,6 +212,16 @@ class YoloObjectDetector:
                 self._params_dirty = True
                 self._cond.notify_all()
             return self.confidence
+
+    def set_iou(self, iou: float) -> float:
+        new_iou = round(float(np.clip(iou, 0.20, 0.85)), 2)
+        with self._cond:
+            if new_iou != self.iou:
+                self.iou = new_iou
+                self._snapshot.iou = new_iou
+                self._params_dirty = True
+                self._cond.notify_all()
+            return self.iou
 
     def set_imgsz(self, imgsz: int) -> int:
         new_sz = _norm_imgsz(imgsz)
@@ -188,6 +242,35 @@ class YoloObjectDetector:
             self._snapshot.imgsz = new_sz
             self._cond.notify_all()
             return self.imgsz
+
+    def set_model(self, weights_path: Optional[str]) -> str:
+        spec = (weights_path or "").strip() or DEFAULT_WEIGHTS
+        resolved = _resolve_weights_path(spec)
+        with self._cond:
+            if resolved == self.weights_path and spec == self.configured_weights:
+                return self.model_name
+            self.configured_weights = spec
+            self.weights_path = resolved
+            self.model_name = format_model_name(resolved)
+            self._model = None
+            self._loaded_weights_path = None
+            self._load_attempted = False
+            self._last_inferred_seq = -1
+            self._params_dirty = True
+            self._avg_infer_ms = 0.0
+            self._snapshot = YoloSnapshot(
+                device=self.device,
+                device_label=self.device_label,
+                fp16=self.use_fp16,
+                imgsz=self.imgsz,
+                iou=self.iou,
+                model_name=self.model_name,
+                status="Loading..." if self.enabled else "Disabled",
+            )
+            if self.enabled:
+                self._ensure_worker_locked()
+                self._cond.notify_all()
+            return self.model_name
 
     def _ensure_worker_locked(self):
         if self._thread is not None and self._thread.is_alive():
@@ -222,6 +305,8 @@ class YoloObjectDetector:
                     device_label=self.device_label,
                     fp16=self.use_fp16,
                     imgsz=self.imgsz,
+                    iou=self.iou,
+                    model_name=self.model_name,
                     status="Disabled",
                 )
             return self.enabled
@@ -231,24 +316,24 @@ class YoloObjectDetector:
             target = not self.enabled
         return self.set_enabled(target)
 
-    def _verify_and_warmup(self):
+    def _verify_and_warmup(self, model: Any):
         """Warm up loaded model on the active backend so first live frame incurs no stall."""
-        if self._model is None:
+        if model is None:
             return
         if self.device != "cpu":
             try:
-                if hasattr(self._model, "to"):
-                    self._model.to(self.device)
+                if hasattr(model, "to"):
+                    model.to(self.device)
             except Exception:
                 pass
         with self._lock:
-            conf, imgsz = self.confidence, self.imgsz
+            conf, imgsz, iou = self.confidence, self.imgsz, self.iou
         dummy = np.zeros((imgsz, imgsz, 3), dtype=np.uint8)
         dummy.setflags(write=False)
-        self._predict_with_fallback(dummy, conf=conf, imgsz=imgsz)
+        self._predict_with_fallback(dummy, conf=conf, imgsz=imgsz, iou=iou, model=model)
         # Re-read runtime device info if model exposes it
         try:
-            m_dev = str(getattr(self._model, "device", "")).lower()
+            m_dev = str(getattr(model, "device", "")).lower()
             if self.device != "cpu" and "cpu" in m_dev:
                 self.device = "cpu"
                 self.use_fp16 = False
@@ -257,83 +342,111 @@ class YoloObjectDetector:
             pass
 
     def _load_model_once(self) -> bool:
-        if self._model is not None:
-            return True
-        if self._load_attempted and self.get_snapshot().error:
-            return False
-        self._load_attempted = True
+        with self._lock:
+            cur_weights = self.weights_path
+            cur_name = self.model_name
+            if self._model is not None and self._loaded_weights_path == cur_weights:
+                return True
+            if self._load_attempted and self._loaded_weights_path == cur_weights and self._snapshot.error:
+                return False
+            self._load_attempted = True
+            self._loaded_weights_path = cur_weights
 
-        if os.path.isabs(self.weights_path) or os.sep in self.weights_path or "/" in self.weights_path:
-            if not os.path.isfile(self.weights_path):
+        if os.path.isabs(cur_weights) or os.sep in cur_weights or "/" in cur_weights:
+            if not os.path.isfile(cur_weights):
                 with self._lock:
                     self._snapshot = YoloSnapshot(
                         device=self.device, device_label=self.device_label,
-                        fp16=self.use_fp16, imgsz=self.imgsz, status="Error",
-                        error=f"Missing YOLOv8 weights: {self.weights_path}",
+                        fp16=self.use_fp16, imgsz=self.imgsz, iou=self.iou,
+                        model_name=cur_name, status="Error",
+                        error=f"Missing YOLOv8 weights: {cur_weights}",
                     )
                 return False
 
         try:
             if self._model_factory is not None:
-                model = self._model_factory(self.weights_path)
+                model = self._model_factory(cur_weights)
             else:
                 from ultralytics import YOLO
-                model = YOLO(self.weights_path)
-            self._model = model
-            self._verify_and_warmup()
+                model = YOLO(cur_weights)
+            with self._lock:
+                self._model = model
+            self._verify_and_warmup(model)
             with self._lock:
                 self._snapshot.error = ""
                 self._snapshot.device = self.device
                 self._snapshot.device_label = self.device_label
                 self._snapshot.fp16 = self.use_fp16
                 self._snapshot.imgsz = self.imgsz
+                self._snapshot.iou = self.iou
+                self._snapshot.model_name = cur_name
                 self._snapshot.status = "Ready" if self.enabled else "Disabled"
             return True
         except ImportError:
             msg = "Ultralytics not installed. Run: python -m pip install ultralytics"
         except FileNotFoundError:
-            msg = f"Missing YOLOv8 weights: {self.weights_path}"
+            msg = f"Missing YOLOv8 weights: {cur_weights}"
         except Exception as exc:
-            msg = f"YOLOv8n init failed: {exc}"
+            msg = f"{cur_name} init failed: {exc}"
 
         with self._lock:
             self._snapshot = YoloSnapshot(
                 device=self.device, device_label=self.device_label,
-                fp16=self.use_fp16, imgsz=self.imgsz, status="Error", error=msg,
+                fp16=self.use_fp16, imgsz=self.imgsz, iou=self.iou,
+                model_name=cur_name, status="Error", error=msg,
             )
         return False
 
+    @staticmethod
+    def _filter_predict_kwargs(predict_fn: Any, kwargs: Dict[str, Any]) -> Dict[str, Any]:
+        try:
+            sig = inspect.signature(predict_fn)
+            params = sig.parameters
+            if any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values()):
+                return kwargs
+            return {k: v for k, v in kwargs.items() if k in params}
+        except Exception:
+            return kwargs
+
     def _predict_with_fallback(
-        self, frame_bgr: np.ndarray, conf: Optional[float] = None, imgsz: Optional[int] = None,
+        self, frame_bgr: np.ndarray, conf: Optional[float] = None,
+        imgsz: Optional[int] = None, iou: Optional[float] = None,
+        model: Optional[Any] = None,
     ) -> Tuple[Any, Optional[str]]:
-        if conf is None or imgsz is None:
+        if conf is None or imgsz is None or iou is None:
             with self._lock:
                 use_conf = self.confidence if conf is None else conf
                 use_imgsz = self.imgsz if imgsz is None else imgsz
+                use_iou = self.iou if iou is None else iou
+                active_model = model if model is not None else self._model
         else:
-            use_conf, use_imgsz = conf, imgsz
+            use_conf, use_imgsz, use_iou = conf, imgsz, iou
+            active_model = model if model is not None else self._model
 
         def _call(dev: str, half_flag: bool):
-            kwargs: Dict[str, Any] = {
+            raw_kw: Dict[str, Any] = {
                 "source": frame_bgr,
                 "conf": use_conf,
+                "iou": use_iou,
+                "max_det": 50,
                 "device": dev,
                 "imgsz": use_imgsz,
                 "verbose": False,
             }
             if dev != "cpu" and half_flag:
-                kwargs["half"] = True
+                raw_kw["half"] = True
+            call_kw = self._filter_predict_kwargs(active_model.predict, raw_kw)
             try:
                 import torch
                 with torch.inference_mode():
                     try:
-                        return self._model.predict(**kwargs)
+                        return active_model.predict(**call_kw)
                     except TypeError:
-                        kwargs.pop("half", None)
-                        return self._model.predict(**kwargs)
+                        call_kw.pop("half", None)
+                        return active_model.predict(**call_kw)
             except ImportError:
-                kwargs.pop("half", None)
-                return self._model.predict(**kwargs)
+                call_kw.pop("half", None)
+                return active_model.predict(**call_kw)
 
         try:
             return _call(self.device, self.use_fp16), None
@@ -341,6 +454,7 @@ class YoloObjectDetector:
             if self.device != "cpu" and self.use_fp16:
                 self.use_fp16 = False
                 self.device_label = self.device_label.replace(" FP16", "") + " FP32"
+                _release_cuda_cache()
                 try:
                     return _call(self.device, False), None
                 except Exception:
@@ -349,6 +463,7 @@ class YoloObjectDetector:
                 self.device = "cpu"
                 self.use_fp16 = False
                 self.device_label = "CPU (CUDA fallback)"
+                _release_cuda_cache()
                 try:
                     return _call("cpu", False), None
                 except Exception as exc2:
@@ -356,21 +471,26 @@ class YoloObjectDetector:
             return None, f"Inference error: {exc}"
 
     def _run_predict(
-        self, frame_bgr: np.ndarray, conf: Optional[float] = None, imgsz: Optional[int] = None,
+        self, frame_bgr: np.ndarray, conf: Optional[float] = None,
+        imgsz: Optional[int] = None, iou: Optional[float] = None,
+        model_name: Optional[str] = None,
     ) -> YoloSnapshot:
-        if conf is None or imgsz is None:
+        if conf is None or imgsz is None or iou is None or model_name is None:
             with self._lock:
                 use_conf = self.confidence if conf is None else conf
                 use_imgsz = self.imgsz if imgsz is None else imgsz
+                use_iou = self.iou if iou is None else iou
+                use_model_name = self.model_name if model_name is None else model_name
         else:
-            use_conf, use_imgsz = conf, imgsz
+            use_conf, use_imgsz, use_iou, use_model_name = conf, imgsz, iou, model_name
 
         t0 = time.perf_counter()
-        results, err = self._predict_with_fallback(frame_bgr, conf=use_conf, imgsz=use_imgsz)
+        results, err = self._predict_with_fallback(frame_bgr, conf=use_conf, imgsz=use_imgsz, iou=use_iou)
         if err is not None:
             return YoloSnapshot(
                 device=self.device, device_label=self.device_label,
-                fp16=self.use_fp16, imgsz=use_imgsz, status="Error", error=err,
+                fp16=self.use_fp16, imgsz=use_imgsz, iou=use_iou,
+                model_name=use_model_name, status="Error", error=err,
             )
 
         dt_ms = (time.perf_counter() - t0) * 1000.0
@@ -400,25 +520,27 @@ class YoloObjectDetector:
             detections=detections, counts=counts, total_count=len(detections),
             infer_ms=self._avg_infer_ms, device=self.device,
             device_label=self.device_label, fp16=self.use_fp16,
-            imgsz=use_imgsz, status="Active", error="",
+            imgsz=use_imgsz, iou=use_iou, model_name=use_model_name,
+            status="Active", error="",
         )
 
     def detect_once(self, frame_bgr: Optional[np.ndarray]) -> YoloSnapshot:
         """Synchronous single-frame detection helper (also used by tests)."""
         if frame_bgr is None or frame_bgr.size == 0:
             with self._lock:
-                imgsz = self.imgsz
+                imgsz, iou, mname = self.imgsz, self.iou, self.model_name
             return YoloSnapshot(
                 device=self.device, device_label=self.device_label,
-                fp16=self.use_fp16, imgsz=imgsz, status="No Frame", error="Camera frame unavailable",
+                fp16=self.use_fp16, imgsz=imgsz, iou=iou, model_name=mname,
+                status="No Frame", error="Camera frame unavailable",
             )
         if not self._load_model_once():
             return self.get_snapshot()
         with self._lock:
-            conf, imgsz = self.confidence, self.imgsz
+            conf, imgsz, iou, mname = self.confidence, self.imgsz, self.iou, self.model_name
         frame_ro = np.ascontiguousarray(frame_bgr).view()
         frame_ro.setflags(write=False)
-        snap = self._run_predict(frame_ro, conf=conf, imgsz=imgsz)
+        snap = self._run_predict(frame_ro, conf=conf, imgsz=imgsz, iou=iou, model_name=mname)
         with self._lock:
             self._snapshot = snap
         return snap
@@ -438,6 +560,8 @@ class YoloObjectDetector:
                 seq = self._pending_seq
                 conf = self.confidence
                 imgsz = self.imgsz
+                iou = self.iou
+                mname = self.model_name
                 sess = self._session_id
                 buf = self._buffers[slot]
                 self._pending_slot = None
@@ -451,7 +575,7 @@ class YoloObjectDetector:
             snap: Optional[YoloSnapshot] = None
             try:
                 if self._load_model_once():
-                    snap = self._run_predict(frame_ro, conf=conf, imgsz=imgsz)
+                    snap = self._run_predict(frame_ro, conf=conf, imgsz=imgsz, iou=iou, model_name=mname)
             finally:
                 with self._cond:
                     self._active_slot = None
@@ -470,7 +594,8 @@ class YoloObjectDetector:
                 if not self._snapshot.error:
                     self._snapshot = YoloSnapshot(
                         device=self.device, device_label=self.device_label,
-                        fp16=self.use_fp16, imgsz=self.imgsz, status="Camera Offline",
+                        fp16=self.use_fp16, imgsz=self.imgsz, iou=self.iou,
+                        model_name=self.model_name, status="Camera Offline",
                     )
                 return
             if frame_seq > 0 and frame_seq == self._last_inferred_seq and not self._params_dirty:
@@ -503,6 +628,8 @@ class YoloObjectDetector:
             snap = self._snapshot
             cur_conf = self.confidence
             cur_imgsz = self.imgsz
+            cur_iou = self.iou
+            cur_model = self.model_name
         fh, fw = frame.shape[:2]
 
         if draw_boxes and snap.detections:
@@ -531,19 +658,19 @@ class YoloObjectDetector:
         top_items = sorted(snap.counts.items(), key=lambda kv: (-kv[1], kv[0]))[:3]
         rows = max(1, len(top_items)) if not snap.error else 1
         ph = 48 + rows * 18
-        pw = 266
+        pw = 278
         glass_panel(frame, px, py, pw, ph, alpha=0.76, border_color=ACCENT_RED if snap.error else ACCENT_CYAN)
-        hdr = f"YOLOv8n ({snap.device_label[:16]}) {cur_imgsz}p"
-        cv2.putText(frame, hdr, (px + 10, py + 18), FONT_SMALL, 0.41, ACCENT_CYAN, 1, cv2.LINE_AA)
+        hdr = f"{snap.model_name or cur_model} ({snap.device_label[:16]}) {cur_imgsz}p"
+        cv2.putText(frame, hdr, (px + 10, py + 18), FONT_SMALL, 0.40, ACCENT_CYAN, 1, cv2.LINE_AA)
         if snap.error:
-            cv2.putText(frame, snap.error[:35], (px + 10, py + 40), FONT_SMALL, 0.39, ACCENT_RED, 1, cv2.LINE_AA)
+            cv2.putText(frame, snap.error[:36], (px + 10, py + 40), FONT_SMALL, 0.39, ACCENT_RED, 1, cv2.LINE_AA)
             return
         stat = (
-            f"Objs: {snap.total_count} | {snap.infer_ms:.1f}ms | Conf {cur_conf:.2f}"
+            f"Objs:{snap.total_count} | {snap.infer_ms:.1f}ms | C:{cur_conf:.2f} I:{cur_iou:.2f}"
             if snap.status == "Active"
-            else f"Status: {snap.status} | Conf {cur_conf:.2f}"
+            else f"Status: {snap.status} | C:{cur_conf:.2f} I:{cur_iou:.2f}"
         )
-        cv2.putText(frame, stat[:38], (px + 10, py + 38), FONT_SMALL, 0.40, TEXT_PRIMARY if snap.total_count else TEXT_MUTED, 1, cv2.LINE_AA)
+        cv2.putText(frame, stat[:40], (px + 10, py + 38), FONT_SMALL, 0.39, TEXT_PRIMARY if snap.total_count else TEXT_MUTED, 1, cv2.LINE_AA)
         if top_items:
             for idx, (lbl, cnt) in enumerate(top_items):
                 cv2.putText(frame, f"- {lbl}: {cnt}", (px + 12, py + 58 + idx * 18), FONT_SMALL, 0.42, ACCENT_GREEN, 1, cv2.LINE_AA)
@@ -561,3 +688,5 @@ class YoloObjectDetector:
             self._thread = None
             self._active_slot = None
             self._buffers = [None, None]
+        if self.device != "cpu":
+            _release_cuda_cache()

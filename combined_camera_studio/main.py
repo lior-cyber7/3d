@@ -45,9 +45,11 @@ class StudioApp:
         self.running, self.help_open, self.last_app_fps = True, False, 0.0
         self.modes = {MODE_GLOBE: GlobeMode(), MODE_DRAW: AirDrawingMode(), MODE_PUZZLE: SelfiePuzzleMode(), MODE_XRAY: XRayMirrorMode()}
         self.yolo = YoloObjectDetector(
+            weights_path=self.cfg["yolo_model"],
             confidence=self.cfg["yolo_confidence"],
             enabled=self.cfg["yolo_enabled"],
             imgsz=self.cfg["yolo_imgsz"],
+            iou=self.cfg["yolo_iou"],
         )
         self.camera_input, self.editing_camera = init_src, False
         self.camera_preset = "droidcam_wifi" if "://" in init_src else "builtin"
@@ -74,7 +76,7 @@ class StudioApp:
         self.btn_menu = Button(16, 16, 98, 36, "Menu [M]")
         self.btn_yolo_bar = Button(478, 16, 94, 36, "")
         self.btn_yolo_dn, self.btn_yolo_up = Button(574, 16, 24, 36, "-"), Button(600, 16, 24, 36, "+")
-        self.btn_yolo_res = Button(626, 16, 48, 36, "416p")
+        self.btn_yolo_res = Button(626, 16, 48, 36, "640p")
 
         self.btn_mode_builtin = Button(92, 116, 224, 38, "Built-in / USB Cam")
         self.btn_mode_dc_usb = Button(328, 116, 210, 38, "DroidCam (USB)")
@@ -134,7 +136,9 @@ class StudioApp:
         self.tracker.apply_calibration(self.cfg)
         self.fx.set_enabled(self.cfg["fx_enabled"])
         self.ar_hud_enabled = self.cfg["ar_hud_enabled"]
+        self.yolo.set_model(self.cfg["yolo_model"])
         self.yolo.set_confidence(self.cfg["yolo_confidence"])
+        self.yolo.set_iou(self.cfg["yolo_iou"])
         self.yolo.set_imgsz(self.cfg["yolo_imgsz"])
         if self.yolo.enabled != self.cfg["yolo_enabled"]:
             self.yolo.set_enabled(self.cfg["yolo_enabled"])
@@ -189,7 +193,7 @@ class StudioApp:
         en = self.yolo.toggle()
         self.cfg["yolo_enabled"] = en
         save_calibration(self.cfg, self.calibration_path)
-        self.toasts.push(f"YOLOv8n ({self.yolo.device_label}) {'ON' if en else 'OFF'}")
+        self.toasts.push(f"{self.yolo.model_name} ({self.yolo.device_label}) {'ON' if en else 'OFF'}")
 
     def _adjust_yolo_conf(self, delta: float):
         conf = self.yolo.set_confidence(self.yolo.confidence + delta)
@@ -279,10 +283,14 @@ class StudioApp:
 
         cw, ch = self.camera.capture_width or WIN_W, self.camera.capture_height or WIN_H
         ys = self.yolo.get_snapshot()
-        yinfo = f"{ys.device_label} {ys.infer_ms:.0f}ms {ys.imgsz}p c{self.yolo.confidence:.2f}" if self.yolo.enabled else f"OFF ({self.yolo.device_label})"
-        status = (f"FPS:{self.last_app_fps:4.1f} | Cam:{self.camera.stream_fps:4.1f}fps ({cw}x{ch}) | "
-                  f"MP:{self.tracker.avg_track_ms:4.1f}ms | YOLO:{yinfo}")
-        cv2.putText(frame, status[:98], (52, WIN_H - 24), FONT_SMALL, 0.41, TEXT_MUTED, 1, cv2.LINE_AA)
+        yinfo = (
+            f"{ys.model_name} {ys.device_label} {ys.infer_ms:.0f}ms {ys.imgsz}p c{self.yolo.confidence:.2f}"
+            if self.yolo.enabled
+            else f"OFF ({self.yolo.model_name} {self.yolo.device_label})"
+        )
+        status = (f"FPS:{self.last_app_fps:4.1f} | Cam:{self.camera.stream_fps:4.0f}fps ({cw}x{ch}) | "
+                  f"MP:{self.tracker.avg_track_ms:4.1f}ms | {yinfo}")
+        cv2.putText(frame, status[:94], (52, WIN_H - 24), FONT_SMALL, 0.40, TEXT_MUTED, 1, cv2.LINE_AA)
         HandTracker.draw_skeleton(frame, hand)
         self._draw_overlays(frame, hand)
         draw_pointer(frame, ptr, pinching=hand.is_pinching, label=hand.pose if hand.pose != "NONE" else ("PINCH" if hand.is_pinching else ""))

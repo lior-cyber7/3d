@@ -625,14 +625,15 @@ class TestStudioCore(unittest.TestCase):
         det.close()
 
     def test_yolo_real_weights_and_studio_app_concurrent_mediapipe(self):
-        real_pt = "/tmp/yolov8n.pt"
-        if os.path.isfile(real_pt):
-            real_det = YoloObjectDetector(weights_path=real_pt, confidence=0.45, enabled=True)
-            real_snap = real_det.detect_once(np.zeros((480, 640, 3), dtype=np.uint8))
-            self.assertEqual(real_snap.status, "Active")
-            self.assertEqual(real_snap.error, "")
-            self.assertIn("person", real_det._model.names.values())
-            real_det.close()
+        for real_pt, expected_name in (("/tmp/yolov8m.pt", "YOLOv8m"), ("/tmp/yolov8n.pt", "YOLOv8n")):
+            if os.path.isfile(real_pt):
+                real_det = YoloObjectDetector(weights_path=real_pt, confidence=0.45, iou=0.45, enabled=True)
+                real_snap = real_det.detect_once(np.zeros((480, 640, 3), dtype=np.uint8))
+                self.assertEqual(real_snap.status, "Active")
+                self.assertEqual(real_snap.model_name, expected_name)
+                self.assertEqual(real_snap.error, "")
+                self.assertIn("person", real_det._model.names.values())
+                real_det.close()
 
         with tempfile.TemporaryDirectory() as tmp:
             vid_path = os.path.join(tmp, "feed.avi")
@@ -654,6 +655,7 @@ class TestStudioCore(unittest.TestCase):
             app.yolo.min_interval_sec = 0.0
 
             self.assertFalse(app.yolo.enabled)
+            self.assertEqual(app.yolo.model_name, "YOLOv8m")
             app.step(key=ord("o"))
             self.assertTrue(app.yolo.enabled)
             self.assertTrue(load_calibration(cfg_path)["yolo_enabled"])
@@ -686,14 +688,14 @@ class TestStudioCore(unittest.TestCase):
             self.assertIsNone(app.yolo._thread)
 
     def test_gpu_fp16_probe_fallback_chain_and_imgsz_cycle(self):
-        fake_1660s = SimpleNamespace(
+        fake_rtx4050 = SimpleNamespace(
             is_available=lambda: True,
             device_count=lambda: 1,
-            get_device_name=lambda _i: "NVIDIA GeForce GTX 1660 SUPER",
-            get_device_capability=lambda _i: (7, 5),
+            get_device_name=lambda _i: "NVIDIA GeForce RTX 4050 Laptop GPU",
+            get_device_capability=lambda _i: (8, 9),
         )
         fake_torch_gpu = SimpleNamespace(
-            cuda=fake_1660s,
+            cuda=fake_rtx4050,
             version=SimpleNamespace(cuda="12.4"),
             inference_mode=mock.MagicMock,
         )
@@ -702,8 +704,7 @@ class TestStudioCore(unittest.TestCase):
             self.assertEqual(info["device"], "cuda:0")
             self.assertTrue(info["cuda_available"])
             self.assertTrue(info["fp16_supported"])
-            self.assertIn("GTX 1660 SUPER", info["device_label"])
-            self.assertIn("FP16", info["device_label"])
+            self.assertEqual(info["device_label"], "GPU:RTX 4050 Laptop FP16")
 
         fake_no_cuda_build = SimpleNamespace(
             cuda=SimpleNamespace(is_available=lambda: False, device_count=lambda: 0),
@@ -733,30 +734,98 @@ class TestStudioCore(unittest.TestCase):
         det = YoloObjectDetector(enabled=True, model_factory=lambda _w: fake_m)
         det.device = "cuda:0"
         det.use_fp16 = True
-        det.device_label = "GPU:GTX 1660 SUPER FP16"
+        det.device_label = "GPU:RTX 4050 Laptop FP16"
         snap = det.detect_once(np.zeros((240, 320, 3), dtype=np.uint8))
         self.assertEqual(snap.status, "Active")
         self.assertEqual(det.device, "cuda:0")
         self.assertFalse(det.use_fp16)
         self.assertIn("FP32", det.device_label)
-        self.assertIn(("cuda:0", True, 416), fake_m.calls)
-        self.assertIn(("cuda:0", False, 416), fake_m.calls)
+        self.assertIn(("cuda:0", True, 640), fake_m.calls)
+        self.assertIn(("cuda:0", False, 640), fake_m.calls)
         det.close()
 
-        # Verify StudioApp I-key cycles YOLOv8n inference resolution 416 -> 640 -> 320 -> 416
+        # Verify StudioApp I-key cycles YOLOv8m inference resolution 640 -> 768 -> 416 -> 640
         with tempfile.TemporaryDirectory() as tmp:
             vid_path = os.path.join(tmp, "feed.avi")
             cfg_path = os.path.join(tmp, "cal.json")
             _make_test_video(vid_path, frames=4)
             app = StudioApp(camera_source=vid_path, headless=True, calibration_path=cfg_path)
+            self.assertEqual(app.yolo.imgsz, 640)
+            app.step(key=ord("i"))
+            self.assertEqual(app.yolo.imgsz, 768)
+            self.assertEqual(load_calibration(cfg_path)["yolo_imgsz"], 768)
+            app.step(key=ord("i"))
             self.assertEqual(app.yolo.imgsz, 416)
             app.step(key=ord("i"))
             self.assertEqual(app.yolo.imgsz, 640)
-            self.assertEqual(load_calibration(cfg_path)["yolo_imgsz"], 640)
-            app.step(key=ord("i"))
-            self.assertEqual(app.yolo.imgsz, 320)
-            app.step(key=ord("i"))
-            self.assertEqual(app.yolo.imgsz, 416)
+            app.shutdown()
+
+    def test_yolov8m_defaults_iou_model_switching_and_cache(self):
+        from object_detector import DEFAULT_WEIGHTS
+        self.assertEqual(DEFAULT_WEIGHTS, "yolov8m.pt")
+        seen_kwargs = []
+        load_weights = []
+
+        class _KwargsModel:
+            names = {0: "person", 67: "cell phone"}
+
+            def predict(self, **kwargs):
+                seen_kwargs.append(dict(kwargs))
+                boxes = SimpleNamespace(
+                    xyxy=np.array([[20.0, 20.0, 120.0, 220.0], [150.0, 60.0, 240.0, 190.0]], dtype=np.float32),
+                    conf=np.array([0.92, 0.30], dtype=np.float32),
+                    cls=np.array([0, 67], dtype=np.float32),
+                )
+                return [SimpleNamespace(names=self.names, boxes=boxes)]
+
+        def _factory(w):
+            load_weights.append(w)
+            return _KwargsModel()
+
+        det = YoloObjectDetector(enabled=True, model_factory=_factory)
+        self.assertEqual(det.configured_weights, "yolov8m.pt")
+        self.assertEqual(det.model_name, "YOLOv8m")
+        self.assertEqual(det.imgsz, 640)
+        self.assertAlmostEqual(det.iou, 0.45)
+
+        frame = np.zeros((480, 640, 3), dtype=np.uint8)
+        snap = det.detect_once(frame)
+        self.assertEqual(snap.model_name, "YOLOv8m")
+        self.assertAlmostEqual(snap.iou, 0.45)
+        self.assertEqual(snap.counts, {"person": 1})
+        self.assertEqual(load_weights, ["yolov8m.pt"])
+        self.assertAlmostEqual(seen_kwargs[-1]["iou"], 0.45)
+        self.assertEqual(seen_kwargs[-1]["max_det"], 50)
+
+        # Calling set_model with same weights or updating IoU reuses the already-loaded model
+        det.set_model("yolov8m.pt")
+        det.set_iou(0.55)
+        snap2 = det.detect_once(frame)
+        self.assertEqual(len(load_weights), 1)
+        self.assertAlmostEqual(snap2.iou, 0.55)
+        self.assertAlmostEqual(seen_kwargs[-1]["iou"], 0.55)
+
+        # Switching to an alternate model reloads once and updates model_name
+        det.set_model("yolov8s.pt")
+        snap3 = det.detect_once(frame)
+        self.assertEqual(load_weights, ["yolov8m.pt", "yolov8s.pt"])
+        self.assertEqual(snap3.model_name, "YOLOv8s")
+        det.close()
+
+        # Verify calibration persistence of yolo_model and yolo_iou across StudioApp restart
+        with tempfile.TemporaryDirectory() as tmp:
+            vid_path = os.path.join(tmp, "feed.avi")
+            cfg_path = os.path.join(tmp, "cal.json")
+            _make_test_video(vid_path, frames=4)
+            save_calibration({
+                "yolo_model": "yolov8m.pt",
+                "yolo_iou": 0.50,
+                "yolo_imgsz": 768,
+            }, cfg_path)
+            app = StudioApp(camera_source=vid_path, headless=True, calibration_path=cfg_path)
+            self.assertEqual(app.yolo.model_name, "YOLOv8m")
+            self.assertAlmostEqual(app.yolo.iou, 0.50)
+            self.assertEqual(app.yolo.imgsz, 768)
             app.shutdown()
 
     def test_camera_aspect_ratio_tracker_cache_seq_dedup_and_memory(self):

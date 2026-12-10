@@ -9,7 +9,7 @@ A unified **Windows desktop Python application** combining **3D Globe**, **Air D
 ```text
 combined_camera_studio/
 ├── main.py                        # App entry point, 4-card Main Menu, Calibration [K], Settings [S]
-├── object_detector.py             # Additive YOLOv8n async object detector overlay [O] / [,] [.]
+├── object_detector.py             # Additive YOLOv8m async object detector overlay [O] / [I] / [,] [.]
 ├── vision.py                      # Threaded camera capture + sequence bridge, HandTracker, One-Euro filter
 ├── ui_helpers.py                  # Glass HUD panels, buttons, toasts, AR Hand HUD [A], Fingertip FX [V]
 ├── modes/
@@ -23,7 +23,7 @@ combined_camera_studio/
 │   ├── hand_landmarker.task       # Bundled MediaPipe Hand Landmarker model
 │   └── xray_meshes.npz            # Packed BodyParts3D 3D anatomical meshes & landmarks metadata
 ├── tests/
-│   └── test_studio.py             # Automated unit & integration tests
+│   └── test_studio.py             # Automated unit & integration tests (19/19 passing)
 ├── requirements.txt
 ├── LICENSE
 └── THIRD_PARTY_NOTICES.md
@@ -35,7 +35,7 @@ combined_camera_studio/
 
 Recommended: **Python 3.11** (or 3.10) on Windows 10/11. All four modes run natively inside the single OpenCV application window with no browser, WebView2, or local HTTP server dependencies.
 
-To enable **NVIDIA GPU (GTX 1660 Super / Turing+ CUDA FP16)** acceleration for YOLOv8n, install CUDA-enabled PyTorch **before** `requirements.txt` (standard PyPI `torch` installs CPU-only on many Windows setups):
+To enable **NVIDIA GPU (GeForce RTX 4050 Laptop GPU / Ada `SM 8.9` / Turing+ CUDA FP16)** acceleration for **YOLOv8m**, install CUDA-enabled PyTorch **before** `requirements.txt` (standard PyPI `torch` installs CPU-only on Windows):
 
 ```powershell
 Expand-Archive -Path .\combined_camera_studio.zip -DestinationPath .\
@@ -45,6 +45,12 @@ python -m venv .venv
 pip install torch torchvision --index-url https://download.pytorch.org/whl/cu124
 pip install -r requirements.txt
 python main.py
+```
+
+Optional: pre-download and cache the `yolov8m.pt` weights (`~49.7 MB` download / `52.1 MB` on disk) once before launching (otherwise Ultralytics auto-downloads it on first `O` toggle):
+
+```powershell
+python -c "from ultralytics import YOLO; YOLO('yolov8m.pt')"
 ```
 
 ### Camera Options (Built-in / USB Webcam & DroidCam)
@@ -73,15 +79,15 @@ python main.py --camera "http://<phone-ip>:4747/video"
 | **3. Selfie Puzzle (`3`)** | Pinch-drag capture region, pinch inside to snap; Pinch-drag tiles to swap | Mouse drag crop & tile swap; `F` quick selfie; `P` preview; `R` restart; `N` new selfie |
 | **4. X-Ray Mirror (`4`)** | 1-face 478 landmarks (`jawOpen` + 13-landmark head pose pinning) + shared 2-hand 3D bone rig + fingertip X-ray lens | 100% native Python (`OpenCV` + `NumPy` + `MediaPipe`) inside the main Studio window. Toggle Skull, Brain, Muscles, Eyes, Head Outline, Hand Bones, Labels (`L`), X-Ray vs Solid shaders (`X`), Reveal modes (`Whole`/`Left`/`Right`/`Top`/`Bottom`/`Lens`), Fit sliders, Demo (`D`), Pause (`Space`), HUD (`U`), and Menu (`M`/`Esc`) |
 
-Global shortcuts: `K` Calibrate · `S` Camera Settings · `O` YOLOv8n Object Detection (`I` `320p`/`416p`/`640p` inference size, `,`/`.` confidence `-`/`+`) · `A` AR Hand HUD · `V` Fingertip FX · `H` Help · `M` / `Esc` Main Menu · `Q` Quit.
+Global shortcuts: `K` Calibrate · `S` Camera Settings · `O` YOLOv8m Object Detection (`I` `416p`/`640p`/`768p` inference size, `,`/`.` confidence `-`/`+`; IoU & alternate `yolo_model` persisted in `calibration.json`) · `A` AR Hand HUD · `V` Fingertip FX · `H` Help · `M` / `Esc` Main Menu · `Q` Quit.
 
 ---
 
-## Offline Execution, GPU Acceleration & YOLOv8n Weights
+## Offline Execution, GPU Acceleration & YOLOv8m Weights
 
 Everything required by the four interactive modes — `assets/earth.jpg`, `assets/face_landmarker.task`, `assets/hand_landmarker.task`, and `assets/xray_meshes.npz` (BodyParts3D meshes) — is bundled locally inside `combined_camera_studio/` with no browser, Edge WebView2, or local HTTP server needed.
 
-The optional **YOLOv8n Object Detection (`O`)** feature is disabled at startup (`yolo_enabled: false`) so there is zero launch overhead until enabled; pressing `O` (or clicking `YOLO: OFF`) lazily loads `yolov8n.pt` once (from `assets/yolov8n.pt` if present, otherwise auto-downloaded on first run by `ultralytics`) at `416x416` default inference resolution (press `I` or click `416p` to cycle `320p` / `416p` / `640p`). When PyTorch CUDA is installed on an NVIDIA GTX 1660 Super (`SM 7.5`), YOLO automatically warms up on `cuda:0` with `FP16` (`half=True`), falling back cleanly to `CUDA FP32` or `CPU` only if needed, and displays the active compute backend and `infer_ms` in the HUD.
+The optional **YOLOv8m Object Detection (`O`)** feature is disabled at startup (`yolo_enabled: false`) so there is zero launch overhead until enabled; pressing `O` (or clicking `YOLO: OFF`) lazily loads `yolov8m.pt` once (or another configured `yolo_model` in `calibration.json`; auto-downloaded & cached on first run by `ultralytics` if not already in `assets/` or working directory) at `640x640` default inference resolution (press `I` or click `640p` to cycle `416p` / `640p` / `768p`) with configurable confidence (`0.45`) and IoU NMS (`0.45`, `max_det=50`). When CUDA PyTorch is installed on an NVIDIA **RTX 4050 Laptop GPU** (`SM 8.9`), YOLO automatically warms up on `cuda:0` with `FP16` (`half=True`), falling back cleanly to `CUDA FP32` or `CPU` only if needed, releasing CUDA cache on close, and displaying the active model, compute backend, `infer_ms`, confidence, and IoU in the HUD.
 
 ---
 
@@ -91,7 +97,7 @@ The optional **YOLOv8n Object Detection (`O`)** feature is disabled at startup (
 python -m unittest discover -s tests -v
 ```
 
-*(Note: Live physical Windows Built-in webcam capture, physical NVIDIA GTX 1660 Super CUDA hardware execution, and DroidCam USB / Wi-Fi smartphone streaming have not yet been verified on physical Windows hardware; automated verification (`18/18` tests, including mocked GTX 1660 Super FP16 probe/fallback, YOLO double-buffer immutability regression, `imgsz` cycling, aspect-ratio-preserving resize, detector caching, real `yolov8n.pt` COCO weights load, and bounded-memory stability checks) runs headless on Linux CPU.)*
+*(Note: Live physical Windows Built-in webcam capture, physical NVIDIA RTX 4050 Laptop GPU CUDA hardware execution, and DroidCam USB / Wi-Fi smartphone streaming have not yet been verified on physical Windows hardware; automated verification (`19/19` tests, including mocked RTX 4050 Laptop GPU `SM 8.9` FP16 probe/fallback, `iou` + `yolo_model` switching/reuse, YOLO double-buffer immutability regression, `416/640/768` `imgsz` cycling, aspect-ratio-preserving resize, detector caching, real `yolov8m.pt` & `yolov8n.pt` COCO weights load/inference, and bounded-memory stability checks) runs headless on Linux CPU.)*
 
 ---
 

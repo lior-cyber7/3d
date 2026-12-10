@@ -98,9 +98,9 @@ const LINE_COUNTS = [
   { project: 'Originals combined total (before integration)', physical: '3,248', code: '2,450' },
   { project: 'combined_camera_studio v4 (3 modes: Globe, Drawing, Puzzle)', physical: '1,740', code: '1,490' },
   { project: 'combined_camera_studio v6 (Native Python X-Ray Mirror, prod)', physical: '2,586', code: '2,271' },
-  { project: 'combined_camera_studio + YOLOv8n (pre-optimization prod)', physical: '2,959', code: '2,602' },
-  { project: 'combined_camera_studio (CUDA FP16 + Performance Pass, prod)', physical: '3,354', code: '2,974', strong: true },
-  { project: 'Automated tests (tests/test_studio.py, excluded from prod)', physical: '848', code: '733' },
+  { project: 'combined_camera_studio + YOLOv8n (CUDA FP16 pass, prod)', physical: '3,354', code: '2,974' },
+  { project: 'combined_camera_studio + YOLOv8m (RTX 4050 FP16 + IoU NMS, prod)', physical: '3,564', code: '3,173', strong: true },
+  { project: 'Automated tests (tests/test_studio.py, excluded from prod)', physical: '987', code: '844' },
 ];
 
 const BENCHMARKS = [
@@ -108,7 +108,7 @@ const BENCHMARKS = [
   { screen: 'AIR_DRAWING (Ink + Glow)', before: '36.41 FPS (27.46 ms)', after: '41.86 FPS (23.89 ms)', note: '+15% via dirty glow cache & in-place sparks' },
   { screen: 'SELFIE_PUZZLE (Play Board)', before: '26.48 FPS (37.77 ms)', after: '35.61 FPS (28.08 ms)', note: '+34% via cached play background' },
   { screen: 'XRAY_MIRROR (Demo Rig)', before: '15.06 FPS (66.38 ms)', after: '18.55 FPS (53.90 ms)', note: '+23% via tight ROI veil & 4-bin LUT' },
-  { screen: 'MENU + Async YOLOv8n (416p CPU)', before: '112.06 ms/infer (640p)', after: '30.34 FPS / 54.48 ms', note: '2x faster CPU infer; GPU uses CUDA FP16' },
+  { screen: 'YOLO Weights CPU @640p', before: 'YOLOv8n: 66.3 ms', after: 'YOLOv8m: 449.9 ms CPU', note: 'RTX 4050 Laptop targets CUDA FP16 in real time' },
 ];
 
 export default function App() {
@@ -184,7 +184,7 @@ export default function App() {
                 className="inline-flex items-center gap-2.5 rounded-lg bg-blue-700 px-5 py-3 text-sm font-semibold text-white hover:bg-blue-800 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 transition-colors whitespace-nowrap shrink-0"
               >
                 <Download className="h-4 w-4" aria-hidden="true" />
-                <span>Download combined_camera_studio.zip (9.5 MB)</span>
+                <span>Download combined_camera_studio.zip (10.0 MB)</span>
               </a>
               <a
                 href="#setup"
@@ -213,7 +213,7 @@ export default function App() {
                 <dd className="font-mono text-slate-900">vision.py, ui_helpers.py</dd>
               </div>
               <div className="flex justify-between py-2.5">
-                <dt className="text-slate-500">YOLOv8n Object Overlay</dt>
+                <dt className="text-slate-500">YOLOv8m Object Overlay</dt>
                 <dd className="font-mono text-slate-900">object_detector.py ([O] [I] [,] [.])</dd>
               </div>
               <div className="flex justify-between py-2.5">
@@ -418,7 +418,7 @@ export default function App() {
       <footer className="border-t border-slate-200 bg-white">
         <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-4 px-6 py-6 text-xs text-slate-500">
           <span>Combined Camera Studio · MIT License · Attribution preserved in THIRD_PARTY_NOTICES.md</span>
-          <span>18/18 automated unit &amp; integration tests passed (Linux CPU + real yolov8n.pt check)</span>
+          <span>19/19 automated unit &amp; integration tests passed (Linux CPU + real yolov8m.pt &amp; yolov8n.pt checks)</span>
         </div>
       </footer>
     </div>
